@@ -149,7 +149,7 @@ class PullbackNumericalDifferentiation(torch.nn.Module):
     def step_size(self, noise):
         return  noise**2 * self.slope + self.intercept
 
-    @torch.no_grad
+    @torch.no_grad()
     def forward(self, latent_inv, x_latent, dx_latent, noise):
         perturbed_latent = x_latent + self.step_size(noise) * dx_latent
         f_perturbed = latent_inv(perturbed_latent, noise)
@@ -548,7 +548,7 @@ def build_pullback_numdiff(kwargs):
 
 @registry_pullback.register("jvp")
 def build_pullback_jvp(*args):
-    @torch.no_grad
+    @torch.no_grad()
     def pullback(latent_inv, x_latent, dx_latent, t):
         _, dx = torch.autograd.functional.jvp(partial(latent_inv, t=t), x_latent, dx_latent, strict=False)
         return dx
