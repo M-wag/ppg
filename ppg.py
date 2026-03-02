@@ -131,14 +131,15 @@ class NoiseGate(torch.nn.Module):
             return torch.zeros_like(noise)
     
     def round(self, x):
-        return torch.round(x.to(torch.float32), decimals=self.decimals)
+        x = torch.as_tensor(x, dtype=torch.float32)
+        return torch.round(x, decimals=self.decimals)
     
     def extra_repr(self):
         return _get_obj_attribute_as_lines(self, ["type_gate", "decimals", "nu", "noise_onset"])
 
 
 #----------------------------------------------------------------------------
-# Pullback Operation evaluated by Numerical Differentiation
+# Different classes for evaluating the pullback operation.
 
 class PullbackNumericalDifferentiation(torch.nn.Module):
     def __init__(self, step_size_slope, step_size_intercept):
@@ -155,6 +156,24 @@ class PullbackNumericalDifferentiation(torch.nn.Module):
         f_perturbed = latent_inv(perturbed_latent, noise)
         f_original = latent_inv(x_latent, noise)
         dx = (f_perturbed - f_original) / self.step_size(noise)
+        return dx
+
+class PullbackLinear(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+
+    @torch.no_grad()
+    def forward(self, latent_inv, __x_latent, dx_latent, noise):
+        dx = latent_inv(dx_latent, noise)
+        return dx
+
+class PullbackJVP(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+
+    @torch.no_grad()
+    def forward(self, latent_inv, x_latent, dx_latent, noise):
+        _, dx = torch.autograd.functional.jvp(partial(latent_inv, noise=noise), x_latent, dx_latent, strict=False)
         return dx
 
 #----------------------------------------------------------------------------
@@ -535,24 +554,16 @@ class FlattenMap(LatentMap):
 # an underscore, e.g.__x_latent, __t
 
 @registry_pullback.register("linear")
-def build_pullback_linear(*args):
-    def pullback_linear(latent_inv, __x_latent, dx_latent, t):
-        dx = latent_inv(dx_latent, t)
-        return dx
-    return pullback_linear
+def build_pullback_linear(kwargs):
+    return PullbackLinear(**kwargs)
 
 @registry_pullback.register("numdiff")
 def build_pullback_numdiff(kwargs):
-    pullback = PullbackNumericalDifferentiation(**kwargs)
-    return pullback
-
+    return PullbackNumericalDifferentiation(**kwargs)
+    
 @registry_pullback.register("jvp")
-def build_pullback_jvp(*args):
-    @torch.no_grad()
-    def pullback(latent_inv, x_latent, dx_latent, t):
-        _, dx = torch.autograd.functional.jvp(partial(latent_inv, t=t), x_latent, dx_latent, strict=False)
-        return dx
-    return pullback
+def build_pullback_jvp(kwargs):
+    return PullbackJVP(**kwargs)
 
 #----------------------------------------------------------------------------
 # Builder functions for noise and noise_dot 
