@@ -151,11 +151,11 @@ class PullbackNumericalDifferentiation(torch.nn.Module):
         return  noise**2 * self.slope + self.intercept
 
     @torch.no_grad()
-    def forward(self, latent_inv, x_latent, dx_latent, noise):
-        perturbed_latent = x_latent + self.step_size(noise) * dx_latent
-        f_perturbed = latent_inv(perturbed_latent, noise)
-        f_original = latent_inv(x_latent, noise)
-        dx = (f_perturbed - f_original) / self.step_size(noise)
+    def forward(self, latent_inv, z, dz, noise):
+        z_perturbed = z + self.step_size(noise) * dz
+        x_perturbed = latent_inv(z_perturbed, noise)
+        x_original = latent_inv(z, noise)
+        dx = (x_perturbed - x_original) / self.step_size(noise)
         return dx
 
 class PullbackLinear(torch.nn.Module):
@@ -163,8 +163,8 @@ class PullbackLinear(torch.nn.Module):
         super().__init__()
 
     @torch.no_grad()
-    def forward(self, latent_inv, __x_latent, dx_latent, noise):
-        dx = latent_inv(dx_latent, noise)
+    def forward(self, latent_inv, __z, dz, noise):
+        dx = latent_inv(dz, noise)
         return dx
 
 class PullbackJVP(torch.nn.Module):
@@ -172,8 +172,8 @@ class PullbackJVP(torch.nn.Module):
         super().__init__()
 
     @torch.no_grad()
-    def forward(self, latent_inv, x_latent, dx_latent, noise):
-        _, dx = torch.autograd.functional.jvp(partial(latent_inv, noise=noise), x_latent, dx_latent, strict=False)
+    def forward(self, latent_inv, z, dz, noise):
+        _, dx = torch.autograd.functional.jvp(partial(latent_inv, noise=noise), z, dz, strict=False)
         return dx
 
 #----------------------------------------------------------------------------
