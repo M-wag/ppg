@@ -283,6 +283,7 @@ class ScoreGatedDiracMixture(torch.nn.Module):
         return score
 
     def _score_for_mixture(self, x, t):
+        raise NotImplementedError(f"Function has not been tested and should not be used")
         dif_x_to_mu = self.means - x.unsqueeze(1)                   # (B, N, *D)
         attn = self.attention(dif_x_to_mu)       # (B, N)
         noise = self.noise(t)
@@ -291,6 +292,7 @@ class ScoreGatedDiracMixture(torch.nn.Module):
         return score
 
     def _score_for_mixture_channeled(self, x, t):
+        raise NotImplementedError(f"Function has not been tested and should not be used")
         dif_x_to_mu = self.means - x.unsqueeze(1)                                   # (B, N, C, *D) = (1, N, C, *D) - (B, 1, C, *D)
         dif_x_to_mu_flat = rearrange(dif_x_to_mu, "B N C ... -> B (N C) ...")
         attn = self.attention(dif_x_to_mu_flat)  # (B, N*C)
@@ -301,6 +303,7 @@ class ScoreGatedDiracMixture(torch.nn.Module):
         return score
 
     def _score_channeled(self, x, t):
+        raise NotImplementedError(f"Function has not been tested and should not be used")
         diff_x_to_mu = self.means - x.unsqueeze(1) # (B, N, C, D)
         attn = self.attention(diff_x_to_mu) # (B, N, C)
         weights = attn * self.noise_gate(noise).unsqueeze(0) # #(B, N, C)
