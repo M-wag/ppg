@@ -1,10 +1,7 @@
 import torch
-import dnnlib
-
-from typing import Optional, Tuple
+from typing import Optional, Tuple, Any
 from einops import rearrange
 from functools import partial
-from training.networks import InjectionManager
 
 #----------------------------------------------------------------------------
 # Some values in config will be turned to strings. The following map defines
@@ -34,6 +31,71 @@ def _get_obj_attribute_as_lines(obj, names):
     for name in names:
         lines.append(f"  ({name}): {getattr(obj, name)}")
     return "\n".join(lines)
+
+
+#----------------------------------------------------------------------------
+# Convenience class that behaves like a dict but allows access with the attribute syntax.
+
+class EasyDictNested(dict):
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Convert nested dict in initial dict 
+        for key, value in list(self.items()):
+            if isinstance(value, dict) and not isinstance(value, EasyDictNested):
+                super().__setitem__(key, EasyDictNested(value))
+            
+    def __getattr__(self, name: str) -> Any:
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        self[name] = value
+
+    def __delattr__(self, name: str) -> None:
+        del self[name]
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        # Convert passed dict to EasyDict
+        if isinstance(value, dict) and not isinstance(value, EasyDictNested):
+            value = EasyDictNested(value)
+        super().__setitem__(key, value)
+
+    def set_nested(self, keys: tuple, value : Any) -> None:
+        current = self
+        for i, key in enumerate(keys[:-1]):
+            if not isinstance(current[key], dict):
+                raise TypeError(f"Key '{key}' at depth {i} is not a dictionary")
+            if key not in current:
+                raise KeyError(f"Key '{key}' not found at depth {i}")
+            current = current[key]
+        current[keys[-1]] = value
+
+# ------------------------------------------------------------------------------------------
+# Recursively traverses a nested dictionary and replaces placeholders with actual values.
+
+def replace_placeholders(data, fill_ins, placeholder_prefix='__fill_in_later_'):
+    # Process dictionary - recursively handle each value
+    if isinstance(data, dict):
+        return {key: replace_placeholders(value, fill_ins, placeholder_prefix) 
+                for key, value in data.items()}
+    # Process list - recursively handle each element
+    elif isinstance(data, list):
+        return [replace_placeholders(item, fill_ins, placeholder_prefix) 
+                for item in data]
+    # Found a placeholder - try to replace it
+    elif isinstance(data, str) and data.startswith(placeholder_prefix):
+        placeholder_key = data[len(placeholder_prefix):]  # Extract the key part
+        if placeholder_key in fill_ins:
+            return fill_ins[placeholder_key]
+        # If no replacement found, leave the placeholder as-is
+        else:
+            return data
+    # Not a placeholder - return as-is
+    else:
+        return data
 
 #----------------------------------------------------------------------------
 # Sigmoidal time gating functions.
@@ -191,7 +253,7 @@ class ScoreGatedDiracMixture(torch.nn.Module):
             return torch.zeros_like(x)
 
     def should_eval(self, x, t):
-        if self.noise_gate(t) == 0:
+        if self.noise_gate(t) < 1e-4:
             return False
         return True
 
@@ -515,20 +577,21 @@ def build_noise_edm(*args):
 
 def match_args_to_map(args):
 
-    match args:
-        case "ambient":
-            return "ambient"
-        case "flatten":
-            return "flatten"
-        case {"seed" : _, "dim_in" : _, "dim_out" : _, "n_features": _}:
+    if args == "ambient":
+        return "ambient"
+    if args == "flatten":
+        return "flatten"
+    if isinstance(args, dict):
+        keys = set(args)
+        if {"seed", "dim_in", "dim_out", "n_features"}.issubset(keys):
             return "linear_ch"
-        case {"seed" : _, "dim_in" : _, "dim_out" : _}:
+        if {"seed", "dim_in", "dim_out"}.issubset(keys):
             return "linear"
-        case {"net" : _, "attribute" : "attention", "index": _}:
+        if {"net", "attribute", "index"}.issubset(keys) and args["attribute"] == "attention":
             return "unet-attn"
-        case {"net" : _, "attribute" : "skip", "index": _}:
+        if {"net", "attribute", "index"}.issubset(keys) and args["attribute"] == "skip":
             return "unet-skip"
-        case {"autoencoder" : _, "name" : _ }:
+        if {"autoencoder", "name"}.issubset(keys):
             return "hf"
     raise ValueError(f"Unrecognized map/map_inv args: {set(args) if isinstance(args, dict) else args!r}")
 
@@ -556,13 +619,12 @@ def match_args_to_vectorfield(args):
 # <PullbackNumdiff> := {"step_size_slope" : _, "step_size_slope" : _}
 
 def match_args_to_pullback(args):
-    match args:
-        case None:
-            return "linear"
-        case "jvp":
-            return "jvp"
-        case {"step_size_slope" : _, "step_size_intercept": _}:
-            return "numdiff"
+    if args is None:
+        return "linear"
+    if args == "jvp":
+        return "jvp"
+    if isinstance(args, dict) and {"step_size_slope", "step_size_intercept"}.issubset(args):
+        return "numdiff"
     raise ValueError(f"Unrecognized pullback args: {args!r}")
 
 # Only accept EDM noise schedule
@@ -581,6 +643,30 @@ def args_is_linear(args):
 def type_is_linear(type_):
     return type_ in ["ambient", "linear", "linear_ch", "flatten"]
     
+# ------------------------------------------------------------------------------------------
+# Recursively traverses a nested dictionary and replaces placeholders with actual values.
+
+def replace_placeholders(data, fill_ins, placeholder_prefix='__fill_in_later_'):
+    # Process dictionary - recursively handle each value
+    if isinstance(data, dict):
+        return {key: replace_placeholders(value, fill_ins, placeholder_prefix) 
+                for key, value in data.items()}
+    # Process list - recursively handle each element
+    elif isinstance(data, list):
+        return [replace_placeholders(item, fill_ins, placeholder_prefix) 
+                for item in data]
+    # Found a placeholder - try to replace it
+    elif isinstance(data, str) and data.startswith(placeholder_prefix):
+        placeholder_key = data[len(placeholder_prefix):]  # Extract the key part
+        if placeholder_key in fill_ins:
+            return fill_ins[placeholder_key]
+        # If no replacement found, leave the placeholder as-is
+        else:
+            return data
+    # Not a placeholder - return as-is
+    else:
+        return data
+
 #----------------------------------------------------------------------------
 # Builder for Push Pull Vectorfield
 
@@ -590,7 +676,7 @@ class BuilderPushPullVF:
 
     def set_args(self, args):
         # convert to EasyDict
-        self.args = dnnlib.util.to_easydict(args)
+        self.args = EasyDictNested(args)
 
         # insert non-serializable referenced variables
         if hasattr(self.args, "references"):
@@ -600,7 +686,7 @@ class BuilderPushPullVF:
         for key in ("maps", "maps_invs", "pullbacks"):
             if key in self.args:
                 if isinstance(self.args[key], list):
-                    self.args[key] = [dnnlib.util.to_easydict(d) for d in self.args[key]]
+                    self.args[key] = [EasyDictNested(d) for d in self.args[key]]
                 else:
                     self.args[key] = [self.args[key]]
     
@@ -608,7 +694,7 @@ class BuilderPushPullVF:
         for key, val in self.args.items():
             if key == "references":
                 pass
-            self.args[key] = dnnlib.util.replace_placeholders(val, references, placeholder_prefix="__REF__")
+            self.args[key] = replace_placeholders(val, references, placeholder_prefix="__REF__")
 
     def set_examples(self, examples):
         self.args.vector_field.means = examples
