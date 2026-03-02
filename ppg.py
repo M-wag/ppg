@@ -18,12 +18,6 @@ DESERIALIZATION_MAP = {
     }
 
 #----------------------------------------------------------------------------
-# Helper function to compute the entropy from a probablity mass of shape (batch, p(x_i))
-
-def entropy_from_mass(x):
-    x = x.clamp_min(1e-12).flatten(start_dim=1)
-    return -(x * torch.log2(x)).sum(dim=1)
-#----------------------------------------------------------------------------
 # Helper function to assign buffers for arguments that 'may' be torch.Tensor
 
 def _maybe_register_buffer(module, name, value):
@@ -45,19 +39,14 @@ def _get_obj_attribute_as_lines(obj, names):
 # Sigmoidal time gating functions.
 
 class NoiseGate(torch.nn.Module):
-    def __init__(self, type_gate: str, nu: float, decay_rate: float = None,  noise_onset : float = float('inf'), decimals: int =4):
+    def __init__(self, type_gate: str, nu: float,   noise_onset : float = float('inf'), decimals: int=4):
         super().__init__()
         self.type_gate = type_gate  
         self.decimals=decimals
         self.register_buffer("nu", torch.tensor(nu))
         self.register_buffer("noise_onset", torch.tensor(noise_onset))
-        self.register_buffer("decay_rate", torch.tensor(decay_rate))
 
-        if type_gate == "logistic":
-            if decay_rate is None: 
-                raise ValueError("decay_rate must be provided for logistic gating")
-            self._gate = self._logistic_gate
-        elif type_gate == "quadratic":
+        if type_gate == "quadratic":
             self._gate = self._quadratic_gate
         elif type_gate == "heaviside":
             self._gate = self._heaviside_gate
@@ -69,9 +58,6 @@ class NoiseGate(torch.nn.Module):
         if noise > self.round(self.noise_onset):
             return torch.zeros_like(noise)
         return self._gate(noise)
-
-    def _logistic_gate(self, noise):
-          return torch.sigmoid(self.decay_rate * (noise - self.nu))
 
     def _quadratic_gate(self, noise):
         return noise**2 / (noise**2 + self.nu**2)
