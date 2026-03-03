@@ -310,6 +310,10 @@ class ScoreGatedDiracMixture(torch.nn.Module):
         score =  torch.einsum("", weights, dif_x_to_mu) / noise ** 2 # (B, C, D)
         return score
 
+    def update(self, state):
+        means = state["examples"]
+        return ScoreGatedDiracMixture(means, self.noise_gate, self.noise, channeled=self.channeled)
+
     def extra_repr(self):
         lines = [
             f"  (score_fn): {self._score.__name__}",
@@ -319,7 +323,7 @@ class ScoreGatedDiracMixture(torch.nn.Module):
         return "\n".join(lines)
 
 #----------------------------------------------------------------------------
-# Push-Pullback Vector Field
+# Pushforward-Pullback Vector Field
 
 class PushPullVF(torch.nn.Module):
     def __init__(
@@ -370,6 +374,9 @@ class PushPullVF(torch.nn.Module):
             return self.vf_inner.should_eval(x, t)
         else:
             return True
+
+    def update(self, state):
+        self.vf_inner = vf_inner.update(state)
 
     def extra_repr(self):
         lines = [f"(scale): {self.scale} \n(pullbacks): "]
@@ -657,30 +664,6 @@ def args_is_linear(args):
 def type_is_linear(type_):
     return type_ in ["ambient", "linear", "linear_ch", "flatten"]
     
-# ------------------------------------------------------------------------------------------
-# Recursively traverses a nested dictionary and replaces placeholders with actual values.
-
-def replace_placeholders(data, fill_ins, placeholder_prefix='__fill_in_later_'):
-    # Process dictionary - recursively handle each value
-    if isinstance(data, dict):
-        return {key: replace_placeholders(value, fill_ins, placeholder_prefix) 
-                for key, value in data.items()}
-    # Process list - recursively handle each element
-    elif isinstance(data, list):
-        return [replace_placeholders(item, fill_ins, placeholder_prefix) 
-                for item in data]
-    # Found a placeholder - try to replace it
-    elif isinstance(data, str) and data.startswith(placeholder_prefix):
-        placeholder_key = data[len(placeholder_prefix):]  # Extract the key part
-        if placeholder_key in fill_ins:
-            return fill_ins[placeholder_key]
-        # If no replacement found, leave the placeholder as-is
-        else:
-            return data
-    # Not a placeholder - return as-is
-    else:
-        return data
-
 #----------------------------------------------------------------------------
 # Builder for Push Pull Vectorfield
 

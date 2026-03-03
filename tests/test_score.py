@@ -99,3 +99,37 @@ def test_should_eval_short_circuits(sgdm):
     sgdm._score = _score_raises
     result = sgdm(torch.randn(4, 3), torch.tensor(0.0))
     assert torch.all(result == 0.0)
+
+
+# ---------------------------------------------------------------------------
+# update
+# ---------------------------------------------------------------------------
+
+def test_update_returns_new_instance_with_new_means(sgdm):
+    new_means = torch.randn_like(sgdm.means)
+    updated = sgdm.update(new_means)
+
+    assert updated is not sgdm
+    assert torch.allclose(updated.means, new_means)
+    assert not torch.allclose(sgdm.means, new_means)
+
+
+def test_update_preserves_noise_gate_and_noise(gate, sgdm):
+    updated = sgdm.update(torch.randn_like(sgdm.means))
+
+    assert updated.noise_gate is gate
+    assert updated.noise is sgdm.noise
+
+
+def test_update_score_uses_new_means(gate, sgdm):
+    new_means = torch.randn(4, 1, 3)
+    updated = sgdm.update(new_means)
+
+    x = torch.randn(4, 3)
+    t = torch.rand(1)
+    noise = edm_noise(t)
+
+    score = updated(x, t)
+    expected = gate(noise) * (new_means.squeeze(1) - x) / noise**2
+
+    assert torch.allclose(score, expected, atol=1e-5)
