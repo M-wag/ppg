@@ -448,6 +448,7 @@ class AmbientLatentMap(LatentMap):
 class MatrixLatentMap(LatentMap):
     def __init__(self, mat: torch.Tensor, mat_inv: torch.Tensor):
         super().__init__()
+        raise NotImplementedError(f"Function has not been tested and should not be used")
         self.register_buffer('mat', mat)
         self.register_buffer('mat_inv', mat_inv)
     
@@ -470,6 +471,7 @@ class MatrixLatentMap(LatentMap):
 class MatrixLatentMapChanneled(LatentMap):
     def __init__(self, mat: torch.Tensor, mat_inv: torch.Tensor):
         super().__init__()
+        raise NotImplementedError(f"Function has not been tested and should not be used")
         self.is_channeled = True
         self.register_buffer('mat', mat)
         self.register_buffer('mat_inv', mat_inv)
@@ -495,6 +497,7 @@ class MatrixLatentMapChanneled(LatentMap):
 class RandomLinearLatentMap(LatentMap):
     def __init__(self, seed: int , dim_in: int, dim_out: int, n_features=None):
         super().__init__()
+        raise NotImplementedError(f"Function has not been tested and should not be used")
 
         # Create random matrix 
         g = torch.Generator().manual_seed(seed)
@@ -521,7 +524,7 @@ class HFLatentMap(LatentMap):
     def __init__(self, autoencoder, name):
         super().__init__()
         from diffusers import AutoencoderKL, AsymmetricAutoencoderKL, AutoencoderTiny
-
+        raise NotImplementedError(f"Function has not been tested and should not be used")
         Autoencoder = {
             "kl": AutoencoderKL,
             "asymmetric": AsymmetricAutoencoderKL,
@@ -554,6 +557,7 @@ class HFLatentMap(LatentMap):
 @registry_maps.register("flatten")
 class FlattenMap(LatentMap):
     def __init__(self):
+        raise NotImplementedError(f"Function has not been tested and should not be used")
         super().__init__()
         self.shp_og = None
 
