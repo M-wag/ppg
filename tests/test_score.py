@@ -133,3 +133,14 @@ def test_update_score_uses_new_means(gate, sgdm):
     expected = gate(noise) * (new_means.squeeze(1) - x) / noise**2
 
     assert torch.allclose(score, expected, atol=1e-5)
+
+
+# ---------------------------------------------------------------------------
+# Forward raises RuntimeError when means=None (uninitialized)
+# ---------------------------------------------------------------------------
+
+def test_forward_raises_when_means_none(gate):
+    sgdm = ScoreGatedDiracMixture(None, gate, edm_noise)
+    x = torch.randn(1, 1)
+    with pytest.raises(RuntimeError, match="update"):
+        sgdm(x, torch.tensor(1.0))
