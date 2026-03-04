@@ -238,6 +238,12 @@ class ScoreGatedDiracMixture(torch.nn.Module):
         ):
         super().__init__()
         
+        if means is None:
+            means = torch.zeros(1, 1, 1)
+            self._initialized = False
+        else:
+            self._initialized = True
+
         self.register_buffer("means", means)
         self.noise = noise 
         self.noise_gate = noise_gate
@@ -266,6 +272,8 @@ class ScoreGatedDiracMixture(torch.nn.Module):
                     **attention_kwargs)
 
     def forward(self, x, t):
+        if not self._initialized:
+            raise RuntimeError("means not set — call update() first")
         if self.should_eval(x, t):
             return self._score(x, t)
         else:
@@ -310,8 +318,7 @@ class ScoreGatedDiracMixture(torch.nn.Module):
         score =  torch.einsum("", weights, dif_x_to_mu) / noise ** 2 # (B, C, D)
         return score
 
-    def update(self, state):
-        means = state["examples"]
+    def update(self, means):
         return ScoreGatedDiracMixture(means, self.noise_gate, self.noise, channeled=self.channeled)
 
     def extra_repr(self):
