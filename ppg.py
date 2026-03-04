@@ -237,7 +237,7 @@ class ScoreGatedDiracMixture(torch.nn.Module):
             attention_kwargs = {},
         ):
         super().__init__()
-
+        
         self.register_buffer("means", means)
         self.noise = noise 
         self.noise_gate = noise_gate
@@ -376,7 +376,7 @@ class PushPullVF(torch.nn.Module):
             return True
 
     def update(self, state):
-        self.vf_inner = vf_inner.update(state)
+        self.vf_inner = self.vf_inner.update(state)
 
     def extra_repr(self):
         lines = [f"(scale): {self.scale} \n(pullbacks): "]
@@ -665,10 +665,32 @@ def type_is_linear(type_):
     return type_ in ["ambient", "linear", "linear_ch", "flatten"]
     
 #----------------------------------------------------------------------------
+# Builder for ScoreGatedDiracMixture
+
+def create_sgdm(type_gate, nu, means=None, noise_onset=float('inf'),
+                 noise="edm", channeled=False, attention_kwargs={}):
+
+    noise_gate = NoiseGate(type_gate=type_gate, nu=nu, noise_onset=noise_onset)
+    noise_fn, _ = registry_noise[match_args_to_noise(noise)](noise)
+    return ScoreGatedDiracMixture(
+        means, noise_gate, noise_fn,
+        channeled=channeled,
+        attention_kwargs=attention_kwargs,
+    )
+
+def create_ppg(vf_inner, pullbacks=None, maps=None, scale=1.0):
+    if pullbacks is None:
+        pullbacks = [PullbackLinear()]
+    if maps is None:
+        maps = [AmbientLatentMap()]
+    return PushPullVF(vf_inner, maps, pullbacks, scale)
+
+#----------------------------------------------------------------------------
 # Builder for Push Pull Vectorfield
 
 class BuilderPushPullVF:
     def __init__(self, args):
+        raise NotImplementedError(f"Function has not been tested and should not be used")
         self.set_args(args)
 
     def set_args(self, args):
