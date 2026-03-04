@@ -383,7 +383,7 @@ class PushPullVF(torch.nn.Module):
             return True
 
     def update(self, state):
-        self.vf_inner = self.vf_inner.update(state)
+        self.vf_inner = self.vf_inner.update(state.examples)
 
     def extra_repr(self):
         lines = [f"(scale): {self.scale} \n(pullbacks): "]
