@@ -318,7 +318,9 @@ class ScoreGatedDiracMixture(torch.nn.Module):
         score =  torch.einsum("", weights, dif_x_to_mu) / noise ** 2 # (B, C, D)
         return score
 
-    def update(self, means):
+    def update(self, means, has_mode_dim=False):
+        if not has_mode_dim: # Ensure means are of the form (batch, modes, *data_shape)
+            means = means.unsqueeze(1)
         return ScoreGatedDiracMixture(means, self.noise_gate, self.noise, channeled=self.channeled)
 
     def extra_repr(self):
