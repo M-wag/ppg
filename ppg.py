@@ -286,7 +286,7 @@ class ScoreGatedDiracMixture(torch.nn.Module):
 
     def forward(self, x, t):
         if not self._initialized:
-            raise RuntimeError("means not set - call update() first")
+            raise RuntimeError("means not set — call update() first")
         if self.should_eval(x, t):
             return self._score(x, t)
         else:
@@ -569,17 +569,30 @@ class HFLatentMap(LatentMap):
 
 @registry_maps.register("flatten")
 class FlattenMap(LatentMap):
-    def __init__(self):
-        raise NotImplementedError(f"Function has not been tested and should not be used")
+    """Flattens data dimensions while preserving leading (batch, n_modes) dims.
+
+    Expects input of shape (batch, n_modes, *data_shape).
+    forward: (batch, n_modes, d1, d2, ...) -> (batch, n_modes, d1*d2*...)
+    inv:     (batch, n_modes, flat_D)       -> (batch, n_modes, d1, d2, ...)
+    """
+
+    def __init__(self, data_dim=2):
         super().__init__()
-        self.shp_og = None
+        if data_dim < 2:
+            raise RuntimeError(
+                f"data_dim must be >= 2 to preserve (batch, n_modes) dims, got {data_dim}"
+            )
+        self.data_dim = data_dim
+        self.shp_data = None  # set by forward, used by inv
 
     def forward(self, x, *args, **kwargs):
-        self.shp_og = x.shape[1:]
-        return torch.flatten(x, start_dim=1)
-    
+        # Remember data shape for inv; flatten everything from data_dim onward
+        self.shp_data = x.shape[self.data_dim:]
+        return torch.flatten(x, start_dim=self.data_dim)
+
     def inv(self, z, *args, **kwargs):
-        return z.view(-1, *self.shp_og)
+        # Restore flattened dims: z has shape (*leading, flat_D) -> (*leading, *data_shape)
+        return z.view(*z.shape[:self.data_dim], *self.shp_data)
     
 #----------------------------------------------------------------------------
 # Builder functions for the pullback operation
