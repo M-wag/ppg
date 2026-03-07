@@ -26,7 +26,7 @@ class TestMatrixLatentMap:
         """When dim_out >= dim_in, inv(forward(x)) ≈ x."""
         mat = torch.randn(8, 4)  # (L=8, D=4), full row-rank
         m = MatrixLatentMap(mat)
-        x = torch.randn(2, 1, 4)
+        x = torch.randn(2, 4)
         x_rec = m.inv(m(x))
         assert torch.allclose(x_rec, x, atol=1e-5)
 
@@ -35,35 +35,35 @@ class TestMatrixLatentMap:
         mat = torch.randn(3, 8)  # (L=3, D=8), rank-deficient
         mat_inv = torch.linalg.pinv(mat)
         m = MatrixLatentMap(mat)
-        x = torch.randn(2, 1, 8)
+        x = torch.randn(2, 8)
         x_rec = m.inv(m(x))
         # pinv(A) @ A @ x is the projection
-        proj = torch.einsum("dl, le, bne -> bnd", mat_inv, mat, x)
+        proj = torch.einsum("dl, le, ...e -> ...d", mat_inv, mat, x)
         assert torch.allclose(x_rec, proj, atol=1e-5)
 
     def test_forward_shape_unchanneled(self):
         mat = torch.randn(6, 4)
         m = MatrixLatentMap(mat)
-        x = torch.randn(2, 3, 4)
-        assert m(x).shape == (2, 3, 6)
+        x = torch.randn(2, 4)
+        assert m(x).shape == (2, 6)
 
     def test_inv_shape_unchanneled(self):
         mat = torch.randn(6, 4)
         m = MatrixLatentMap(mat)
-        z = torch.randn(2, 3, 6)
-        assert m.inv(z).shape == (2, 3, 4)
+        z = torch.randn(2, 6)
+        assert m.inv(z).shape == (2, 4)
 
     def test_forward_shape_channeled(self):
         mat = torch.randn(5, 6, 4)  # (C=5, L=6, D=4)
         m = MatrixLatentMap(mat)
-        x = torch.randn(2, 3, 4)
-        assert m(x).shape == (2, 3, 5, 6)
+        x = torch.randn(2, 4)
+        assert m(x).shape == (2, 5, 6)
 
     def test_inv_shape_channeled(self):
         mat = torch.randn(5, 6, 4)
         m = MatrixLatentMap(mat)
-        z = torch.randn(2, 3, 5, 6)
-        assert m.inv(z).shape == (2, 3, 4)
+        z = torch.randn(2, 5, 6)
+        assert m.inv(z).shape == (2, 4)
 
     def test_pinv_auto_computed(self):
         mat = torch.randn(6, 4)
@@ -93,7 +93,7 @@ class TestMatrixLatentMap:
         """inv(forward(inv(forward(x)))) == inv(forward(x))."""
         mat = torch.randn(3, 8)  # rank-deficient
         m = MatrixLatentMap(mat)
-        x = torch.randn(2, 1, 8)
+        x = torch.randn(2, 8)
         once = m.inv(m(x))
         twice = m.inv(m(once))
         assert torch.allclose(once, twice, atol=1e-5)
@@ -124,28 +124,28 @@ def channeled_map(request):
 class TestSharedLinearMapBehavior:
 
     def test_round_trip_full_rank(self, unchanneled_map):
-        x = torch.randn(2, 1, 4)
+        x = torch.randn(2, 4)
         x_rec = unchanneled_map.inv(unchanneled_map(x))
         assert torch.allclose(x_rec, x, atol=1e-5)
 
     def test_forward_shape_unchanneled(self, unchanneled_map):
-        x = torch.randn(2, 3, 4)
-        assert unchanneled_map(x).shape == (2, 3, 8)
+        x = torch.randn(2, 4)
+        assert unchanneled_map(x).shape == (2, 8)
 
     def test_inv_shape_unchanneled(self, unchanneled_map):
-        z = torch.randn(2, 3, 8)
-        assert unchanneled_map.inv(z).shape == (2, 3, 4)
+        z = torch.randn(2, 8)
+        assert unchanneled_map.inv(z).shape == (2, 4)
 
     def test_forward_shape_channeled(self, channeled_map):
-        x = torch.randn(2, 3, 4)
-        assert channeled_map(x).shape == (2, 3, 5, 6)
+        x = torch.randn(2, 4)
+        assert channeled_map(x).shape == (2, 5, 6)
 
     def test_inv_shape_channeled(self, channeled_map):
-        z = torch.randn(2, 3, 5, 6)
-        assert channeled_map.inv(z).shape == (2, 3, 4)
+        z = torch.randn(2, 5, 6)
+        assert channeled_map.inv(z).shape == (2, 4)
 
     def test_projection_is_idempotent(self, unchanneled_map):
-        x = torch.randn(2, 1, 4)
+        x = torch.randn(2, 4)
         once = unchanneled_map.inv(unchanneled_map(x))
         twice = unchanneled_map.inv(unchanneled_map(once))
         assert torch.allclose(once, twice, atol=1e-5)
@@ -181,35 +181,35 @@ class TestRandomLinearLatentMap:
 class TestFlattenMap:
 
     def test_forward_shape(self):
-        """(B, N, C, H, W) -> (B, N, C*H*W)"""
+        """(B, C, H, W) -> (B, C*H*W)"""
         m = FlattenMap()
-        x = torch.randn(2, 1, 3, 8, 8)
+        x = torch.randn(2, 3, 8, 8)
         z = m(x)
-        assert z.shape == (2, 1, 3 * 8 * 8)
+        assert z.shape == (2, 3 * 8 * 8)
 
     def test_round_trip(self):
         """inv(forward(x)) recovers original tensor and shape."""
         m = FlattenMap()
-        x = torch.randn(2, 1, 3, 8, 8)
+        x = torch.randn(2, 3, 8, 8)
         z = m(x)
         x_rec = m.inv(z)
         assert torch.equal(x_rec, x)
 
-    def test_data_dim_less_than_2_raises(self):
+    def test_data_dim_less_than_1_raises(self):
         with pytest.raises(RuntimeError):
-            FlattenMap(data_dim=1)
+            FlattenMap(data_dim=0)
 
     def test_inv_before_forward_raises(self):
         m = FlattenMap()
-        z = torch.randn(2, 1, 10)
+        z = torch.randn(2, 10)
         with pytest.raises(TypeError):
             m.inv(z)
 
-    def test_data_dim_greater_than_2(self):
-        """With data_dim=3, (B, N, C, H, W) -> (B, N, C, H*W)."""
-        m = FlattenMap(data_dim=3)
-        x = torch.randn(2, 1, 3, 4, 5)
+    def test_data_dim_greater_than_1(self):
+        """With data_dim=2, (B, C, H, W) -> (B, C, H*W)."""
+        m = FlattenMap(data_dim=2)
+        x = torch.randn(2, 3, 4, 5)
         z = m(x)
-        assert z.shape == (2, 1, 3, 4 * 5)
+        assert z.shape == (2, 3, 4 * 5)
         x_rec = m.inv(z)
         assert torch.equal(x_rec, x)
