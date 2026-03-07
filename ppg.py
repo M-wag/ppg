@@ -261,7 +261,6 @@ class ScoreGatedDiracMixture(torch.nn.Module):
         self.noise = noise
         self.noise_gate = noise_gate
         self.channeled = channeled
-
         self.n_modes = self.means.shape[1]  # dim 1 is always the mode dimension
 
         if self.channeled:
@@ -368,10 +367,11 @@ class PushPullVF(torch.nn.Module):
 
     def encode_and_pull(self, x, t):
         zs = self.encode(x, t)
-        v_z = self.vf_inner(zs[-1], t)
-        assert zs[-1].shape == v_z.shape, f"Inner z and v_z shape mismatch , got : {zs[-1].shape}, {v_z.shape}"
+        z_inner = zs[-1]
+        v_z = self.vf_inner(z_inner, t)
+        assert z_inner.shape == v_z.shape, f"Inner z and v_z shape mismatch, got: {z_inner.shape}, {v_z.shape}"
         v_x = self.pullback(zs, v_z, t)
-        assert x.shape == v_x.shape, f"x and v_x shape mismatch, got : {x.shape}, {v_x.shape}"
+        assert x.shape == v_x.shape, f"x and v_x shape mismatch, got: {x.shape}, {v_x.shape}"
         return v_x
 
     def encode(self, x, t):
@@ -396,8 +396,14 @@ class PushPullVF(torch.nn.Module):
         else:
             return True
 
-    def update(self, state, means_has_mode_dim=False):
-        self.vf_inner = self.vf_inner.update(state.examples, means_has_mode_dim=means_has_mode_dim)
+    def update(self, state, examples_has_mode_dim=False):
+        examples = state.examples
+        if not examples_has_mode_dim:
+            examples = examples.unsqueeze(1)               # (B, *D) -> (B, 1, *D)
+        B, N, *shp_data = examples.shape                   # (B, N, *D)
+        encoded_flat = self.encode(examples.reshape(B * N, *shp_data), t=None)[-1]
+        encoded = encoded_flat.reshape(B, N, *encoded_flat.shape[1:])  # (B, N, *D')
+        self.vf_inner = self.vf_inner.update(encoded)
 
     def extra_repr(self):
         lines = [f"(scale): {self.scale} \n(pullbacks): "]
@@ -462,8 +468,8 @@ class AmbientLatentMap(LatentMap):
 class MatrixLatentMap(LatentMap):
     """Linear map defined by a matrix and its (pseudo-)inverse.
 
-    mat rank 2 (L, D):    x (B, N, D) -> z (B, N, L)        [unchanneled]
-    mat rank 3 (C, L, D): x (B, N, D) -> z (B, N, C, L)     [channeled]
+    mat rank 2 (L, D):    x (*, D) -> z (*, L)        [unchanneled]
+    mat rank 3 (C, L, D): x (*, D) -> z (*, C, L)     [channeled]
     """
 
     def __init__(self, mat: torch.Tensor, mat_inv: torch.Tensor = None):
@@ -492,16 +498,16 @@ class MatrixLatentMap(LatentMap):
         return self._inv(z)
 
     def _forward_unchanneled(self, x):
-        return torch.einsum("ld, bnd -> bnl", self.mat, x)
+        return torch.einsum("ld, ...d -> ...l", self.mat, x)
 
     def _inv_unchanneled(self, z):
-        return torch.einsum("dl, bnl -> bnd", self.mat_inv, z)
+        return torch.einsum("dl, ...l -> ...d", self.mat_inv, z)
 
     def _forward_channeled(self, x):
-        return torch.einsum("cld, bnd -> bncl", self.mat, x)
+        return torch.einsum("cld, ...d -> ...cl", self.mat, x)
 
     def _inv_channeled(self, z):
-        return torch.einsum("cdl, bncl -> bnd", self.mat_inv, z)
+        return torch.einsum("cdl, ...cl -> ...d", self.mat_inv, z)
 
 @registry_maps.register("linear")
 class RandomLinearLatentMap(LatentMap):
@@ -563,18 +569,20 @@ class HFLatentMap(LatentMap):
 
 @registry_maps.register("flatten")
 class FlattenMap(LatentMap):
-    """Flattens data dimensions while preserving leading (batch, n_modes) dims.
+    """Flattens data dimensions while preserving leading batch dim(s).
 
-    Expects input of shape (batch, n_modes, *data_shape).
-    forward: (batch, n_modes, d1, d2, ...) -> (batch, n_modes, d1*d2*...)
-    inv:     (batch, n_modes, flat_D)       -> (batch, n_modes, d1, d2, ...)
+    Expects input of shape (batch, *data_shape).
+    forward: (batch, d1, d2, ...) -> (batch, d1*d2*...)
+    inv:     (batch, flat_D)       -> (batch, d1, d2, ...)
+
+    data_dim controls which dim to start flattening from (default 1 = after batch).
     """
 
-    def __init__(self, data_dim=2):
+    def __init__(self, data_dim=1):
         super().__init__()
-        if data_dim < 2:
+        if data_dim < 1:
             raise RuntimeError(
-                f"data_dim must be >= 2 to preserve (batch, n_modes) dims, got {data_dim}"
+                f"data_dim must be >= 1 to preserve batch dim, got {data_dim}"
             )
         self.data_dim = data_dim
         self.shp_data = None  # set by forward, used by inv
@@ -721,11 +729,11 @@ def create_ppg_linear(vf_inner, dim_in=1, dim_out=1, seed=0, n_features=None, sc
     if n_features == 1 : 
         n_features = None 
     map_linear = RandomLinearLatentMap(seed, dim_in, dim_out, n_features)
-    data_dim = 2
-    if map_linear.is_channeled: 
-        data_dim = 3
+    data_dim = 1
+    if map_linear.is_channeled:
+        data_dim = 2
     map_flatten = FlattenMap(data_dim=data_dim)
-    maps = [map_linear, map_flatten]
+    maps = [map_flatten, map_linear]
     pullbacks = [PullbackLinear()] * len(maps)
     return PushPullVF(vf_inner, maps, pullbacks, scale)
 
