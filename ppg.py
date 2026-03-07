@@ -227,29 +227,42 @@ class AttentionMixture(torch.nn.Module):
 # Score for a noise-gated and diffused mixture of Dirac-Delta functions 
 
 class ScoreGatedDiracMixture(torch.nn.Module):
+    """Score for a noise-gated mixture of Dirac deltas.
+
+    means must have shape (batch, n_modes, *data_shape).
+    If means_has_mode_dim=False, an n_modes=1 dimension is inserted at dim 1.
+    """
+
     def __init__(
-            self, 
-            means, 
-            noise_gate, 
-            noise, 
+            self,
+            means,                          # (batch, n_modes, *data_shape) or None
+            noise_gate,
+            noise,
             *,
             channeled = False,
+            means_has_mode_dim = True,      # if False, unsqueezes dim 1 to add mode dim
             attention_kwargs = {},
         ):
         super().__init__()
-        
+
         if means is None:
             means = torch.zeros(1, 1, 1)
             self._initialized = False
         else:
             self._initialized = True
+            if not means_has_mode_dim:
+                means = means.unsqueeze(1)
+            assert means.ndim >= 2, (
+                f"means must have shape (batch, n_modes, *data_shape), "
+                f"got {tuple(means.shape)}"
+            )
 
         self.register_buffer("means", means)
-        self.noise = noise 
+        self.noise = noise
         self.noise_gate = noise_gate
         self.channeled = channeled
 
-        self.n_modes = self.means.shape[1] 
+        self.n_modes = self.means.shape[1]  # dim 1 is always the mode dimension
 
         if self.channeled:
             self._score = self._score_for_mixture_channeled
@@ -273,7 +286,7 @@ class ScoreGatedDiracMixture(torch.nn.Module):
 
     def forward(self, x, t):
         if not self._initialized:
-            raise RuntimeError("means not set — call update() first")
+            raise RuntimeError("means not set - call update() first")
         if self.should_eval(x, t):
             return self._score(x, t)
         else:
@@ -318,10 +331,9 @@ class ScoreGatedDiracMixture(torch.nn.Module):
         score =  torch.einsum("", weights, dif_x_to_mu) / noise ** 2 # (B, C, D)
         return score
 
-    def update(self, means, has_mode_dim=False):
-        if not has_mode_dim: # Ensure means are of the form (batch, modes, *data_shape)
-            means = means.unsqueeze(1)
-        return ScoreGatedDiracMixture(means, self.noise_gate, self.noise, channeled=self.channeled)
+    def update(self, means, means_has_mode_dim=True):
+        return ScoreGatedDiracMixture(means, self.noise_gate, self.noise, 
+                                      channeled=self.channeled, means_has_mode_dim=means_has_mode_dim)
 
     def extra_repr(self):
         lines = [
@@ -384,8 +396,8 @@ class PushPullVF(torch.nn.Module):
         else:
             return True
 
-    def update(self, state):
-        self.vf_inner = self.vf_inner.update(state.examples)
+    def update(self, state, means_has_mode_dim=False):
+        self.vf_inner = self.vf_inner.update(state.examples, means_has_mode_dim=means_has_mode_dim)
 
     def extra_repr(self):
         lines = [f"(scale): {self.scale} \n(pullbacks): "]
@@ -474,7 +486,6 @@ class MatrixLatentMapChanneled(LatentMap):
     def __init__(self, mat: torch.Tensor, mat_inv: torch.Tensor):
         super().__init__()
         raise NotImplementedError(f"Function has not been tested and should not be used")
-        self.is_channeled = True
         self.register_buffer('mat', mat)
         self.register_buffer('mat_inv', mat_inv)
     

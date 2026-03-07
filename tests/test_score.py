@@ -1,4 +1,4 @@
-import pytest
+import pytest 
 import torch
 import torch.nn.functional as F
 from ppg import NoiseGate, ScoreGatedDiracMixture
@@ -144,3 +144,47 @@ def test_forward_raises_when_means_none(gate):
     x = torch.randn(1, 1)
     with pytest.raises(RuntimeError, match="update"):
         sgdm(x, torch.tensor(1.0))
+
+
+# ---------------------------------------------------------------------------
+# Means shape convention: always (B, N, *data_shape)
+# ---------------------------------------------------------------------------
+
+class TestMeansShapeConvention:
+    """After update, means in the inner vf must have shape (B, N, *data_shape)."""
+
+    @pytest.mark.parametrize("data_shape", [(3,), (3, 8, 8)])
+    def test_update_without_mode_dim_adds_it(self, gate, data_shape):
+        """Passing (B, *data_shape) with means_has_mode_dim=False → means become (B, 1, *data_shape)."""
+        examples = torch.randn(2, *data_shape)
+        sgdm = ScoreGatedDiracMixture(examples, gate, edm_noise, means_has_mode_dim=False)
+        assert sgdm.means.shape == (2, 1, *data_shape)
+
+    @pytest.mark.parametrize("data_shape", [(3,), (3, 8, 8)])
+    def test_update_with_mode_dim_preserves_it(self, gate, data_shape):
+        """Passing (B, N, *data_shape) with means_has_mode_dim=True → means kept as-is."""
+        examples = torch.randn(2, 4, *data_shape)
+        sgdm = ScoreGatedDiracMixture(examples, gate, edm_noise, means_has_mode_dim=True)
+        assert sgdm.means.shape == (2, 4, *data_shape)
+
+    @pytest.mark.parametrize("data_shape", [(3,), (3, 8, 8)])
+    def test_default_does_not_alter_means_shape(self, gate, data_shape):
+        """By default (means_has_mode_dim=True), so means shape are unaltered"""
+        means = torch.randn(2, 1, *data_shape)
+        sgdm = ScoreGatedDiracMixture(means, gate, edm_noise)
+        assert sgdm.means.shape == (2, 1, *data_shape)
+
+    @pytest.mark.parametrize("data_shape", [(3,), (4, 8, 8)])
+    def test_ppg_update_means_shape(self, data_shape):
+        """PushPullVF.update passes examples without mode dim; inner vf should add it."""
+        from ppg import create_sgdm, create_ppg, EasyDictNested
+
+        sgdm = create_sgdm(type_gate="quadratic", nu=5.0)
+        ppg = create_ppg(vf_inner=sgdm)
+
+        examples = torch.randn(2, *data_shape)
+        state = EasyDictNested(examples=examples)
+        ppg.update(state)
+
+        assert ppg.vf_inner.means.shape == (2, 1, *data_shape)
+        assert ppg.vf_inner.n_modes == 1
