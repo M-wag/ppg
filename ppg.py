@@ -507,15 +507,17 @@ class MatrixLatentMap(LatentMap):
 class RandomLinearLatentMap(LatentMap):
     def __init__(self, seed: int, dim_in: int, dim_out: int, n_features=None):
         super().__init__()
-        raise NotImplementedError(f"Function has not been tested and should not be used")
+
+        if n_features is not None and (not isinstance(n_features, int) or n_features < 1):
+            raise ValueError(f"n_features must be a positive integer or None, got {n_features}")
 
         g = torch.Generator().manual_seed(seed)
-        if n_features:
+        if isinstance(n_features, int) and n_features > 1:
             shp_mat = (n_features, dim_out, dim_in)
         else:
             shp_mat = (dim_out, dim_in)
         mat = torch.randn(shp_mat, generator=g)
-        self.matrix_map = MatrixLatentMap(mat)  # pinv computed inside
+        self.matrix_map = MatrixLatentMap(mat)
         self.is_channeled = self.matrix_map.is_channeled
 
     def forward(self, x, *args, **kwargs):
@@ -708,10 +710,23 @@ def create_sgdm(type_gate, nu, means=None, noise_onset=float('inf'),
     )
 
 def create_ppg(vf_inner, pullbacks=None, maps=None, scale=1.0):
-    if pullbacks is None:
-        pullbacks = [PullbackLinear()]
     if maps is None:
         maps = [AmbientLatentMap()]
+    if pullbacks is None:
+        pullbacks = [PullbackLinear()] * len(maps)
+
+    return PushPullVF(vf_inner, maps, pullbacks, scale)
+
+def create_ppg_linear(vf_inner, dim_in=1, dim_out=1, seed=0, n_features=None, scale=1.0):
+    if n_features == 1 : 
+        n_features = None 
+    map_linear = RandomLinearLatentMap(seed, dim_in, dim_out, n_features)
+    data_dim = 2
+    if map_linear.is_channeled: 
+        data_dim = 3
+    map_flatten = FlattenMap(data_dim=data_dim)
+    maps = [map_linear, map_flatten]
+    pullbacks = [PullbackLinear()] * len(maps)
     return PushPullVF(vf_inner, maps, pullbacks, scale)
 
 #----------------------------------------------------------------------------
