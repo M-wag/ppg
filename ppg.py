@@ -460,77 +460,69 @@ class AmbientLatentMap(LatentMap):
         return z
 
 class MatrixLatentMap(LatentMap):
-    def __init__(self, mat: torch.Tensor, mat_inv: torch.Tensor):
-        super().__init__()
-        raise NotImplementedError(f"Function has not been tested and should not be used")
-        self.register_buffer('mat', mat)
-        self.register_buffer('mat_inv', mat_inv)
-    
-    def forward(self, x, *args, **kwargs):
-        if len(x.shape) == 2:
-            return torch.einsum("ld, bd -> bl", self.mat, x) 
-        elif len(x.shape) == 3:
-            return torch.einsum("ld, bnd -> bnl", self.mat, x) 
-        else:
-            raise ValueError(f"Expected tensor of rank 2 or 3 got shape : {x.shape}")
-    
-    def inverse(self, z, *args, **kwargs):
-        if len(z.shape) == 2:
-            return torch.einsum("dl, bl -> bd", self.mat_inv, z) 
-        elif len(z.shape) == 3:
-            return torch.einsum("dl, bnl -> bnd", self.mat_inv, z) 
-        else:
-            raise ValueError(f"Expected tensor of rank 2 or 3 got shape : {z.shape}")
+    """Linear map defined by a matrix and its (pseudo-)inverse.
 
-class MatrixLatentMapChanneled(LatentMap):
-    def __init__(self, mat: torch.Tensor, mat_inv: torch.Tensor):
+    mat rank 2 (L, D):    x (B, N, D) -> z (B, N, L)        [unchanneled]
+    mat rank 3 (C, L, D): x (B, N, D) -> z (B, N, C, L)     [channeled]
+    """
+
+    def __init__(self, mat: torch.Tensor, mat_inv: torch.Tensor = None):
         super().__init__()
-        raise NotImplementedError(f"Function has not been tested and should not be used")
+
+        if mat.ndim == 2:
+            self.is_channeled = False
+            self._forward = self._forward_unchanneled
+            self._inv = self._inv_unchanneled
+        elif mat.ndim == 3:
+            self.is_channeled = True
+            self._forward = self._forward_channeled
+            self._inv = self._inv_channeled
+        else:
+            raise ValueError(f"mat must be rank 2 or 3, got rank {mat.ndim}")
+
+        if mat_inv is None:
+            mat_inv = torch.linalg.pinv(mat)
         self.register_buffer('mat', mat)
         self.register_buffer('mat_inv', mat_inv)
-    
+
     def forward(self, x, *args, **kwargs):
-        if len(x.shape) == 2:
-            return torch.einsum("cld, bd -> bcl", self.mat, x) 
-        elif len(x.shape) == 3:
-            return torch.einsum("cld, bnd -> bncl", self.mat, x) 
-        else:
-            raise ValueError(f"Expected tensor of rank 2 or 3 got shape : {x.shape}")
-    
-    def inverse(self, z, *args, **kwargs):
-        if len(z.shape) == 3:
-            return torch.einsum("cdl, bcl -> bd", self.mat_inv, z) 
-        elif len(z.shape) == 4:
-            return torch.einsum("cdl, bncl -> bnd", self.mat_inv, z) 
-        else:
-            raise ValueError(f"Expected tensor of rank 3 or 4 got shape : {z.shape}")
+        return self._forward(x)
+
+    def inv(self, z, *args, **kwargs):
+        return self._inv(z)
+
+    def _forward_unchanneled(self, x):
+        return torch.einsum("ld, bnd -> bnl", self.mat, x)
+
+    def _inv_unchanneled(self, z):
+        return torch.einsum("dl, bnl -> bnd", self.mat_inv, z)
+
+    def _forward_channeled(self, x):
+        return torch.einsum("cld, bnd -> bncl", self.mat, x)
+
+    def _inv_channeled(self, z):
+        return torch.einsum("cdl, bncl -> bnd", self.mat_inv, z)
 
 @registry_maps.register("linear")
-@registry_maps.register("linear_ch")
 class RandomLinearLatentMap(LatentMap):
-    def __init__(self, seed: int , dim_in: int, dim_out: int, n_features=None):
+    def __init__(self, seed: int, dim_in: int, dim_out: int, n_features=None):
         super().__init__()
         raise NotImplementedError(f"Function has not been tested and should not be used")
 
-        # Create random matrix 
         g = torch.Generator().manual_seed(seed)
         if n_features:
             shp_mat = (n_features, dim_out, dim_in)
-            self.is_channeled = True
-            MatMap = MatrixLatentMapChanneled
         else:
             shp_mat = (dim_out, dim_in)
-            MatMap = MatrixLatentMap
-        # Compute pseuodo-inverse 
         mat = torch.randn(shp_mat, generator=g)
-        mat_inv = torch.linalg.pinv(mat)
-        self.matrix_map = MatMap(mat, mat_inv)
-    
+        self.matrix_map = MatrixLatentMap(mat)  # pinv computed inside
+        self.is_channeled = self.matrix_map.is_channeled
+
     def forward(self, x, *args, **kwargs):
         return self.matrix_map.forward(x)
-    
+
     def inv(self, z, *args, **kwargs):
-        return self.matrix_map.inverse(z)
+        return self.matrix_map.inv(z)
 
 @registry_maps.register("hf")
 class HFLatentMap(LatentMap):
