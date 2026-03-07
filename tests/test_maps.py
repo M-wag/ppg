@@ -1,6 +1,6 @@
 import pytest
 import torch
-from ppg import AmbientLatentMap, FlattenMap, MatrixLatentMap
+from ppg import AmbientLatentMap, FlattenMap, MatrixLatentMap, RandomLinearLatentMap
 
 
 class TestAmbientLatentMap:
@@ -97,6 +97,85 @@ class TestMatrixLatentMap:
         once = m.inv(m(x))
         twice = m.inv(m(once))
         assert torch.allclose(once, twice, atol=1e-5)
+
+
+# ---------------------------------------------------------------------------
+# Shared parametrized tests: MatrixLatentMap and RandomLinearLatentMap
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(params=["matrix", "random_linear"])
+def unchanneled_map(request):
+    if request.param == "matrix":
+        return MatrixLatentMap(torch.randn(8, 4))
+    else:
+        m = RandomLinearLatentMap(seed=42, dim_in=4, dim_out=8)
+        return m.matrix_map
+
+
+@pytest.fixture(params=["matrix", "random_linear"])
+def channeled_map(request):
+    if request.param == "matrix":
+        return MatrixLatentMap(torch.randn(5, 6, 4))
+    else:
+        m = RandomLinearLatentMap(seed=42, dim_in=4, dim_out=6, n_features=5)
+        return m.matrix_map
+
+
+class TestSharedLinearMapBehavior:
+
+    def test_round_trip_full_rank(self, unchanneled_map):
+        x = torch.randn(2, 1, 4)
+        x_rec = unchanneled_map.inv(unchanneled_map(x))
+        assert torch.allclose(x_rec, x, atol=1e-5)
+
+    def test_forward_shape_unchanneled(self, unchanneled_map):
+        x = torch.randn(2, 3, 4)
+        assert unchanneled_map(x).shape == (2, 3, 8)
+
+    def test_inv_shape_unchanneled(self, unchanneled_map):
+        z = torch.randn(2, 3, 8)
+        assert unchanneled_map.inv(z).shape == (2, 3, 4)
+
+    def test_forward_shape_channeled(self, channeled_map):
+        x = torch.randn(2, 3, 4)
+        assert channeled_map(x).shape == (2, 3, 5, 6)
+
+    def test_inv_shape_channeled(self, channeled_map):
+        z = torch.randn(2, 3, 5, 6)
+        assert channeled_map.inv(z).shape == (2, 3, 4)
+
+    def test_projection_is_idempotent(self, unchanneled_map):
+        x = torch.randn(2, 1, 4)
+        once = unchanneled_map.inv(unchanneled_map(x))
+        twice = unchanneled_map.inv(unchanneled_map(once))
+        assert torch.allclose(once, twice, atol=1e-5)
+
+
+# ---------------------------------------------------------------------------
+# RandomLinearLatentMap-specific tests
+# ---------------------------------------------------------------------------
+
+class TestRandomLinearLatentMap:
+
+    def test_deterministic_given_same_seed(self):
+        m1 = RandomLinearLatentMap(seed=123, dim_in=4, dim_out=8)
+        m2 = RandomLinearLatentMap(seed=123, dim_in=4, dim_out=8)
+        assert torch.equal(m1.matrix_map.mat, m2.matrix_map.mat)
+
+    def test_different_seeds_produce_different_matrices(self):
+        m1 = RandomLinearLatentMap(seed=1, dim_in=4, dim_out=8)
+        m2 = RandomLinearLatentMap(seed=2, dim_in=4, dim_out=8)
+        assert not torch.equal(m1.matrix_map.mat, m2.matrix_map.mat)
+
+    def test_n_features_produces_channeled_map(self):
+        m = RandomLinearLatentMap(seed=42, dim_in=4, dim_out=6, n_features=5)
+        assert m.is_channeled is True
+        assert m.matrix_map.mat.shape == (5, 6, 4)
+
+    def test_no_n_features_produces_unchanneled_map(self):
+        m = RandomLinearLatentMap(seed=42, dim_in=4, dim_out=8)
+        assert m.is_channeled is False
+        assert m.matrix_map.mat.ndim == 2
 
 
 class TestFlattenMap:
