@@ -150,6 +150,23 @@ def test_forward_raises_when_means_none(gate):
 # Means shape convention: always (B, N, *data_shape)
 # ---------------------------------------------------------------------------
 
+class TestScoreFunctionDispatch:
+    """Verify _score is bound to the correct method based on n_modes and channeled."""
+
+    @pytest.mark.parametrize("n_modes, channeled, expected_name", [
+        (1, False, "_score_single_component"),
+        (4, False, "_score_for_mixture"),
+        (4, True,  "_score_for_mixture_channeled"),
+    ])
+    def test_dispatch(self, gate, n_modes, channeled, expected_name):
+        if channeled:
+            means = torch.randn(2, n_modes, 3, 8)  # (B, N, C, D)
+        else:
+            means = torch.randn(2, n_modes, 8)      # (B, N, D)
+        sgdm = ScoreGatedDiracMixture(means, gate, edm_noise, channeled=channeled)
+        assert sgdm._score.__name__ == expected_name
+
+
 class TestMeansShapeConvention:
     """After update, means in the inner vf must have shape (B, N, *data_shape)."""
 
