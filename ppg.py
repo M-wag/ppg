@@ -184,43 +184,49 @@ class PullbackJVP(torch.nn.Module):
 # See equation ..
 
 class AttentionMixture(torch.nn.Module):
-    def __init__(self, means, std, T=1.0, eps=1e-8, flat_data=False, 
-                 normalize=False, pass_diff=False):
+    def __init__(self, means, std, T=1.0, eps=1e-8,
+                 normalize=None, pass_diff=False):
         super().__init__()
-        self.register_buffer("means", means)    # (B, N, D)
+        self.register_buffer("means", means)    # (B, N, *D)
         self.std = std
         self.T = T
         self.eps = eps
-
-        self.flat_data = flat_data
-        self.normalize = normalize
         self.pass_diff = pass_diff
 
-        self.N, self.D = self.means.shape[0], self.means.shape[1]
+        if normalize not in (None, "sqrt_d", "std"):
+            raise ValueError(f"normalize must be None, 'sqrt_d', or 'std', got {normalize!r}")
+        self.normalize = normalize
 
+    def mahalanobis(self, diff):
+        """Mahalanobis distance with isotropic covariance: sqrt(diff^T diff / (std² + eps)).
+
+        diff: (B, N, *D) — flattened internally to (B, N, flat_D) before summing.
+        Returns: (B, N)
+        """
+        diff_flat = torch.flatten(diff, start_dim=2)  # (B, N, flat_D)
+        return (diff_flat.pow(2).sum(dim=-1) / (self.std ** 2 + self.eps)).sqrt()  # (B, N)
 
     def forward(self, x):
         # Option to directly pass the difference between means and x
-        diff = x 
+        diff = x
         if not self.pass_diff:
-            diff = self.means - x.unsqueeze(1)  # (B, N, D) 
-        assert diff.shape == self.means.shape, f"Expect diff shape : {self.means.shape}, got : {diff.shape}"
+            diff = self.means - x.unsqueeze(1)  # (B, N, *D)
+        assert diff.shape == self.means.shape, f"Expect diff shape: {self.means.shape}, got: {diff.shape}"
 
-        # Flatten data
-        if self.flat_data:
-            diff = torch.flatten(diff, start_dim=2)
+        # Compute attention weights from Mahalanobis distance
+        mahal = self.mahalanobis(diff)  # (B, N)
+        mahal_sq = mahal.pow(2)
 
-        # squared Mahalanobis distance
-        mahalanobis_sq = (diff.pow(2).sum(dim=-1)) / (self.std ** 2 + self.eps) # (B, N) 
-        if self.normalize:
-            mahalanobis_sq = (mahalanobis_sq - mahalanobis_sq.mean(dim=-1, keepdim=True)) 
-            mahalanobis_sq = mahalanobis_sq/ (x.std(dim=-1, keepdim=True) + self.eps)
+        if self.normalize == "sqrt_d":
+            D = torch.flatten(diff, start_dim=2).shape[-1]
+            mahal_sq = mahal_sq / (D ** 0.5)
+        elif self.normalize == "std":
+            mahal_sq = mahal_sq / (mahal_sq.std(dim=-1, keepdim=True) + self.eps)
 
-        # Compute attention weight
-        logits = -1/2 * 1/self.T * mahalanobis_sq # (B, N) 
-        attn = torch.nn.functional.softmax(logits, dim=-1) # (B, N) 
+        logits = -1/2 * 1/self.T * mahal_sq  # (B, N)
+        attn = torch.nn.functional.softmax(logits, dim=-1)  # (B, N)
 
-        assert attn.shape == self.means.shape[:2] , f"Expect attention shape : {self.means.shape[:2]}, got : {tuple(attn.shape)}"
+        assert attn.shape == self.means.shape[:2], f"Expect attention shape: {self.means.shape[:2]}, got: {tuple(attn.shape)}"
         return attn
 
 #----------------------------------------------------------------------------
@@ -266,9 +272,8 @@ class ScoreGatedDiracMixture(torch.nn.Module):
         if self.channeled:
             self._score = self._score_for_mixture_channeled
             self.attention = AttentionMixture(
-                    rearrange(self.means, "B N C ... -> B (N C) ... "), 
-                    self.noise_gate.nu, 
-                    flat_data=True,
+                    rearrange(self.means, "B N C ... -> B (N C) ... "),
+                    self.noise_gate.nu,
                     pass_diff=True,
                     **attention_kwargs)
         elif self.n_modes == 1:
@@ -277,9 +282,8 @@ class ScoreGatedDiracMixture(torch.nn.Module):
         else:
             self._score = self._score_for_mixture
             self.attention = AttentionMixture(
-                    self.means, 
-                    self.noise_gate.nu, 
-                    flat_data=True,
+                    self.means,
+                    self.noise_gate.nu,
                     pass_diff=True,
                     **attention_kwargs)
 
