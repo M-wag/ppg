@@ -322,14 +322,6 @@ class ScoreGatedDiracMixture(torch.nn.Module):
         score =  torch.einsum("BNC, BNC... -> BC...", weights, dif_x_to_mu) / noise ** 2 # (B, C, *D)
         return score
 
-    def _score_channeled(self, x, t):
-        raise NotImplementedError(f"Function has not been tested and should not be used")
-        diff_x_to_mu = self.means - x.unsqueeze(1) # (B, N, C, D)
-        attn = self.attention(diff_x_to_mu) # (B, N, C)
-        weights = attn * self.noise_gate(noise).unsqueeze(0) # #(B, N, C)
-        score =  torch.einsum("", weights, dif_x_to_mu) / noise ** 2 # (B, C, D)
-        return score
-
     def update(self, means, means_has_mode_dim=True):
         return ScoreGatedDiracMixture(means, self.noise_gate, self.noise, 
                                       channeled=self.channeled, means_has_mode_dim=means_has_mode_dim)
