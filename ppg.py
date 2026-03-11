@@ -723,10 +723,7 @@ def create_ppg_linear(vf_inner, dim_in=1, dim_out=1, seed=0, n_features=None, sc
     if n_features == 1 : 
         n_features = None 
     map_linear = RandomLinearLatentMap(seed, dim_in, dim_out, n_features)
-    data_dim = 1
-    if map_linear.is_channeled:
-        data_dim = 2
-    map_flatten = FlattenMap(data_dim=data_dim)
+    map_flatten = FlattenMap(data_dim=1)
     maps = [map_flatten, map_linear]
     pullbacks = [PullbackLinear()] * len(maps)
     return PushPullVF(vf_inner, maps, pullbacks, scale)
