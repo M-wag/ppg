@@ -466,7 +466,7 @@ class MatrixLatentMap(LatentMap):
     mat rank 3 (C, L, D): x (*, D) -> z (*, C, L)     [channeled]
     """
 
-    def __init__(self, mat: torch.Tensor, mat_inv: torch.Tensor = None):
+    def __init__(self, mat: torch.Tensor, mat_inv: torch.Tensor = None, device=None):
         super().__init__()
 
         if mat.ndim == 2:
@@ -480,6 +480,10 @@ class MatrixLatentMap(LatentMap):
         else:
             raise ValueError(f"mat must be rank 2 or 3, got rank {mat.ndim}")
 
+        if device is not None:
+            mat = mat.to(device)
+            if mat_inv is not None:
+                mat_inv = mat_inv.to(device)
         if mat_inv is None:
             mat_inv = torch.linalg.pinv(mat)
         self.register_buffer('mat', mat)
@@ -503,9 +507,37 @@ class MatrixLatentMap(LatentMap):
     def _inv_channeled(self, z):
         return torch.einsum("cdl, ...cl -> ...d", self.mat_inv, z)
 
+class ChannelSelectMap(LatentMap):
+    """Selects a single channel, storing the complement for reconstruction.
+
+    forward: (B, C, ...) -> (B, 1, ...)  — picks channel `idx`, stashes the other C-1 channels.
+    inv:     (B, 1, ...) -> (B, C, ...)  — splices z back at `idx`, restores the rest from memory.
+
+    Note: inv relies on stored state from forward. Calling inv without a prior forward raises.
+    """
+
+    def __init__(self, idx: int = 0):
+        super().__init__()
+        self.idx = idx
+        self._complement = None   # stored on forward, consumed on inv
+
+    def forward(self, x, *args, **kwargs):
+        # Store complement (all channels except idx)
+        self._complement = torch.cat([x[:, :self.idx], x[:, self.idx+1:]], dim=1)
+        return x[:, self.idx].unsqueeze(1)
+
+    def inv(self, z, *args, **kwargs):
+        if self._complement is None:
+            raise RuntimeError("inv called before forward — no stored channels to reconstruct from")
+        # Splice z back at idx
+        before = self._complement[:, :self.idx]
+        after = self._complement[:, self.idx:]
+        return torch.cat([before, z, after], dim=1)
+
+
 @registry_maps.register("linear")
 class RandomLinearLatentMap(LatentMap):
-    def __init__(self, seed: int, dim_in: int, dim_out: int, n_features=None):
+    def __init__(self, seed: int, dim_in: int, dim_out: int, n_features=None, device=None):
         super().__init__()
 
         if n_features is not None and (not isinstance(n_features, int) or n_features < 1):
@@ -517,7 +549,7 @@ class RandomLinearLatentMap(LatentMap):
         else:
             shp_mat = (dim_out, dim_in)
         mat = torch.randn(shp_mat, generator=g)
-        self.matrix_map = MatrixLatentMap(mat)
+        self.matrix_map = MatrixLatentMap(mat, device=device)
         self.is_channeled = self.matrix_map.is_channeled
 
     def forward(self, x, *args, **kwargs):
@@ -719,14 +751,21 @@ def create_ppg(vf_inner, pullbacks=None, maps=None, scale=1.0):
 
     return PushPullVF(vf_inner, maps, pullbacks, scale)
 
-def create_ppg_linear(vf_inner, dim_in=1, dim_out=1, seed=0, n_features=None, scale=1.0):
-    if n_features == 1 : 
-        n_features = None 
-    map_linear = RandomLinearLatentMap(seed, dim_in, dim_out, n_features)
+def create_ppg_linear(vf_inner, dim_in=1, dim_out=1, seed=0, n_features=None, scale=1.0, device=None,
+                      mat=None, mat_inv=None):
+    if mat is not None:
+        map_linear = MatrixLatentMap(mat, mat_inv=mat_inv, device=device)
+    else:
+        if n_features == 1 :
+            n_features = None
+        map_linear = RandomLinearLatentMap(seed, dim_in, dim_out, n_features, device=device)
     map_flatten = FlattenMap(data_dim=1)
     maps = [map_flatten, map_linear]
     pullbacks = [PullbackLinear()] * len(maps)
-    return PushPullVF(vf_inner, maps, pullbacks, scale)
+    ppg = PushPullVF(vf_inner, maps, pullbacks, scale)
+    if device is not None:
+        ppg = ppg.to(device)
+    return ppg
 
 #----------------------------------------------------------------------------
 # Builder for Push Pull Vectorfield
