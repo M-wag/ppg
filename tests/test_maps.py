@@ -1,6 +1,6 @@
 import pytest
 import torch
-from ppg import AmbientLatentMap, FlattenMap, MatrixLatentMap, RandomLinearLatentMap
+from ppg import AmbientLatentMap, ChannelSelectMap, FlattenMap, MatrixLatentMap, RandomLinearLatentMap
 
 
 class TestAmbientLatentMap:
@@ -176,6 +176,46 @@ class TestRandomLinearLatentMap:
         m = RandomLinearLatentMap(seed=42, dim_in=4, dim_out=8)
         assert m.is_channeled is False
         assert m.matrix_map.mat.ndim == 2
+
+
+class TestChannelSelectMap:
+
+    @pytest.mark.parametrize("idx, C", [(0, 4), (2, 4), (3, 4)])
+    def test_forward_selects_right_channel(self, idx, C):
+        m = ChannelSelectMap(idx=idx)
+        x = torch.randn(2, C, 8, 8)
+        z = m(x)
+        assert z.shape == (2, 1, 8, 8)
+        assert torch.equal(z, x[:, idx].unsqueeze(1))
+
+    @pytest.mark.parametrize("idx", [0, 1, 3])
+    def test_round_trip(self, idx):
+        m = ChannelSelectMap(idx=idx)
+        x = torch.randn(2, 4, 8, 8)
+        x_rec = m.inv(m(x))
+        assert torch.equal(x_rec, x)
+
+    def test_inv_before_forward_raises(self):
+        m = ChannelSelectMap(idx=0)
+        z = torch.randn(2, 1, 8, 8)
+        with pytest.raises(RuntimeError):
+            m.inv(z)
+
+    def test_complement_shape(self):
+        m = ChannelSelectMap(idx=1)
+        x = torch.randn(2, 4, 8, 8)
+        m(x)
+        assert m._complement.shape == (2, 3, 8, 8)
+
+    def test_channel_ordering_preserved(self):
+        m = ChannelSelectMap(idx=2)
+        # Each channel is a distinct constant
+        x = torch.zeros(1, 4, 3, 3)
+        for c in range(4):
+            x[:, c] = float(c)
+        x_rec = m.inv(m(x))
+        for c in range(4):
+            assert torch.all(x_rec[:, c] == float(c))
 
 
 class TestFlattenMap:
