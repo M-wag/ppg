@@ -751,16 +751,21 @@ def create_ppg(vf_inner, pullbacks=None, maps=None, scale=1.0):
 
     return PushPullVF(vf_inner, maps, pullbacks, scale)
 
-def create_ppg_linear(vf_inner, dim_in=1, dim_out=1, seed=0, n_features=None, scale=1.0, device=None,
-                      mat=None, mat_inv=None):
+def create_ppg_linear(vf_inner, dim_in=None, dim_out=None, seed=0, n_features=None, scale=1.0, device=None,
+                      mat=None, mat_inv=None, channel_idx=None):
+    maps = []
+    if channel_idx is not None:
+        maps.append(ChannelSelectMap(idx=channel_idx))
     if mat is not None:
-        map_linear = MatrixLatentMap(mat, mat_inv=mat_inv, device=device)
-    else:
-        if n_features == 1 :
+        maps.append(FlattenMap(data_dim=1))
+        maps.append(MatrixLatentMap(mat, mat_inv=mat_inv, device=device))
+    elif dim_in is not None and dim_out is not None:
+        maps.append(FlattenMap(data_dim=1))
+        if n_features == 1:
             n_features = None
-        map_linear = RandomLinearLatentMap(seed, dim_in, dim_out, n_features, device=device)
-    map_flatten = FlattenMap(data_dim=1)
-    maps = [map_flatten, map_linear]
+        maps.append(RandomLinearLatentMap(seed, dim_in, dim_out, n_features, device=device))
+    else:
+        maps.append(AmbientLatentMap())
     pullbacks = [PullbackLinear()] * len(maps)
     ppg = PushPullVF(vf_inner, maps, pullbacks, scale)
     if device is not None:
