@@ -247,6 +247,7 @@ class ScoreGatedDiracMixture(torch.nn.Module):
             *,
             channeled = False,
             means_has_mode_dim = True,      # if False, unsqueezes dim 1 to add mode dim
+            mean_scale = None,              # callable(sigma)->scalar or "vp"/"ve"
             attention_kwargs = {},
         ):
         super().__init__()
@@ -262,6 +263,18 @@ class ScoreGatedDiracMixture(torch.nn.Module):
                 f"means must have shape (batch, n_modes, *data_shape), "
                 f"got {tuple(means.shape)}"
             )
+
+        # Mean-scale: how to scale means given noise σ.
+        # VE: scale=1 (x_t = x₀ + σε), VP: scale=√(1-σ²) (x_t = √ᾱ·x₀ + σε)
+        if mean_scale is None or mean_scale == "ve":
+            self.mean_scale = lambda sigma: 1.0
+        elif mean_scale == "vp":
+            self.mean_scale = lambda sigma: (1 - sigma**2).sqrt()
+        elif callable(mean_scale):
+            self.mean_scale = mean_scale
+        else:
+            raise ValueError(f"mean_scale must be None, 've', 'vp', or callable, got {mean_scale!r}")
+        self._mean_scale_arg = mean_scale
 
         self.register_buffer("means", means)
         self.noise = noise
@@ -303,35 +316,40 @@ class ScoreGatedDiracMixture(torch.nn.Module):
     def _score_single_component(self, x, t):
         means_flat = self.means.squeeze(1)  # (B, 1, *D) -> (B, *D)
         noise = self.noise(t)
-        score = self.noise_gate(noise) * (means_flat - x) / (noise**2)
+        scaled_means = self.mean_scale(noise) * means_flat
+        score = self.noise_gate(noise) * (scaled_means - x) / (noise**2)
         return score
 
     def _score_for_mixture(self, x, t):
-        dif_x_to_mu = self.means - x.unsqueeze(1)   # (B, N, *D)
-        attn = self.attention(dif_x_to_mu)          # (B, N)
         noise = self.noise(t)
+        scaled_means = self.mean_scale(noise) * self.means
+        dif_x_to_mu = scaled_means - x.unsqueeze(1)   # (B, N, *D)
+        attn = self.attention(dif_x_to_mu)          # (B, N)
         weights = attn * self.noise_gate(noise).unsqueeze(0)        # (B, N)
         score =  torch.einsum("BN, BN... -> B...", weights, dif_x_to_mu) / (noise**2) # (B, *D)
         return score
 
     def _score_for_mixture_channeled(self, x, t):
-        dif_x_to_mu = self.means - x.unsqueeze(1)                                   # (B, N, C, *D) = (1, N, C, *D) - (B, 1, C, *D)
+        noise = self.noise(t)
+        scaled_means = self.mean_scale(noise) * self.means
+        dif_x_to_mu = scaled_means - x.unsqueeze(1)                                   # (B, N, C, *D) = (1, N, C, *D) - (B, 1, C, *D)
         dif_x_to_mu_flat = rearrange(dif_x_to_mu, "B N C ... -> B (N C) ...")
         attn = self.attention(dif_x_to_mu_flat)  # (B, N*C)
         attn = rearrange(attn, "B (N C) -> B N C", N=self.n_modes)                  # (B, N, C)
-        noise = self.noise(t)
         weights = attn * self.noise_gate(noise)                                     # (B, N, C)
         score =  torch.einsum("BNC, BNC... -> BC...", weights, dif_x_to_mu) / noise ** 2 # (B, C, *D)
         return score
 
     def update(self, means, means_has_mode_dim=True):
-        return ScoreGatedDiracMixture(means, self.noise_gate, self.noise, 
-                                      channeled=self.channeled, means_has_mode_dim=means_has_mode_dim)
+        return ScoreGatedDiracMixture(means, self.noise_gate, self.noise,
+                                      channeled=self.channeled, means_has_mode_dim=means_has_mode_dim,
+                                      mean_scale=self._mean_scale_arg)
 
     def extra_repr(self):
         lines = [
             f"  (score_fn): {self._score.__name__}",
             f"  (channeled): {self.channeled}",
+            f"  (mean_scale): {self._mean_scale_arg}",
             f"  (shp_means): {list(self.means.shape)}",
         ]
         return "\n".join(lines)
@@ -733,13 +751,14 @@ def type_is_linear(type_):
 # Builder for ScoreGatedDiracMixture
 
 def create_sgdm(type_gate, nu, means=None, noise_onset=float('inf'),
-                 noise="edm", channeled=False, attention_kwargs={}):
+                 noise="edm", channeled=False, mean_scale=None, attention_kwargs={}):
 
     noise_gate = NoiseGate(type_gate=type_gate, nu=nu, noise_onset=noise_onset)
     noise_fn, _ = registry_noise[match_args_to_noise(noise)](noise)
     return ScoreGatedDiracMixture(
         means, noise_gate, noise_fn,
         channeled=channeled,
+        mean_scale=mean_scale,
         attention_kwargs=attention_kwargs,
     )
 
