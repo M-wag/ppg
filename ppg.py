@@ -552,6 +552,36 @@ class ChannelSelectMap(LatentMap):
         after = self._complement[:, self.idx:]
         return torch.cat([before, z, after], dim=1)
 
+class IndexSelectMap(LatentMap):
+    """Selects a subset of elements by index along the final dimension, storing the complement.
+
+    forward: (..., D) -> (..., len(indices))  — picks elements at `indices` along last dim, stashes rest.
+    inv:     (..., len(indices)) -> (..., D)  — scatters elements back, restores complement.
+
+    Note: inv relies on stored state from forward. Calling inv without a prior forward raises.
+    """
+
+    def __init__(self, indices):
+        super().__init__()
+        self.indices = list(indices)
+        self._complement_indices = None   # derived on first forward from D
+        self._complement = None           # stored on forward, used on inv
+
+    def forward(self, x, *args, **kwargs):
+        D = x.shape[-1]
+        self._complement_indices = [i for i in range(D) if i not in self.indices]
+        self._complement = x[..., self._complement_indices]
+        return x[..., self.indices]
+
+    def inv(self, z, *args, **kwargs):
+        if self._complement is None:
+            raise RuntimeError("inv called before forward — no stored values to reconstruct from")
+        D = len(self.indices) + len(self._complement_indices)
+        out = torch.empty(*z.shape[:-1], D, dtype=z.dtype, device=z.device)
+        out[..., self.indices] = z
+        out[..., self._complement_indices] = self._complement
+        return out
+
 
 @registry_maps.register("linear")
 class RandomLinearLatentMap(LatentMap):

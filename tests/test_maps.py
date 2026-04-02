@@ -1,6 +1,6 @@
 import pytest
 import torch
-from ppg import AmbientLatentMap, ChannelSelectMap, FlattenMap, MatrixLatentMap, RandomLinearLatentMap
+from ppg import AmbientLatentMap, ChannelSelectMap, FlattenMap, MatrixLatentMap, RandomLinearLatentMap, IndexSelectMap
 
 
 class TestAmbientLatentMap:
@@ -253,3 +253,59 @@ class TestFlattenMap:
         assert z.shape == (2, 3, 4 * 5)
         x_rec = m.inv(z)
         assert torch.equal(x_rec, x)
+
+
+class TestIndexSelectMap:
+
+    @pytest.mark.parametrize("indices", [[0, 2], [1], [0, 1, 2]])
+    def test_forward_selects_correct_elements(self, indices):
+        m = IndexSelectMap(indices)
+        x = torch.randn(2, 5)
+        z = m(x)
+        assert z.shape == (2, len(indices))
+        assert torch.equal(z, x[:, indices])
+
+    @pytest.mark.parametrize("indices", [[0, 2], [1], [0, 1, 3, 4]])
+    def test_round_trip(self, indices):
+        m = IndexSelectMap(indices)
+        x = torch.randn(2, 5)
+        assert torch.equal(m.inv(m(x)), x)
+
+    @pytest.mark.parametrize("shape", [(5,), (2, 5), (2, 3, 4, 5)])
+    def test_round_trip_across_ranks(self, shape):
+        m = IndexSelectMap([0, 2])
+        x = torch.randn(*shape)
+        assert torch.equal(m.inv(m(x)), x)
+
+    def test_complement_shape(self):
+        m = IndexSelectMap([0, 2])
+        x = torch.randn(2, 3, 5)
+        m(x)
+        assert m._complement.shape == (2, 3, 3)  # 5 - 2 selected
+
+    def test_complement_values(self):
+        m = IndexSelectMap([0, 2])
+        x = torch.randn(2, 5)
+        m(x)
+        complement_indices = [i for i in range(5) if i not in [0, 2]]
+        assert torch.equal(m._complement, x[:, complement_indices])
+
+    def test_inv_before_forward_raises(self):
+        m = IndexSelectMap([0, 1])
+        with pytest.raises(RuntimeError):
+            m.inv(torch.randn(2, 2))
+
+    def test_non_sorted_indices_ordering_preserved(self):
+        m = IndexSelectMap([3, 1])
+        x = torch.randn(2, 5)
+        z = m(x)
+        assert torch.equal(z[:, 0], x[:, 3])
+        assert torch.equal(z[:, 1], x[:, 1])
+        assert torch.equal(m.inv(z), x)
+
+    def test_full_index_selection_is_identity(self):
+        D = 5
+        m = IndexSelectMap(list(range(D)))
+        x = torch.randn(2, D)
+        assert torch.equal(m(x), x)
+        assert torch.equal(m.inv(m(x)), x)
