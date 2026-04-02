@@ -399,6 +399,21 @@ class PushPullVF(torch.nn.Module):
             v_in = v_out 
         return v_out 
 
+    @property
+    def is_projection(self):
+        """True when all maps are linear and all pullbacks are PullbackLinear,
+        meaning encode→decode is an orthogonal projection."""
+        return all(isinstance(pb, PullbackLinear) for pb in self.pullbacks)
+
+    def project(self, x, t=None):
+        """Project x onto the subspace defined by the maps (encode then decode)."""
+        z = x
+        for map_ in self.maps:
+            z = map_(z, t)
+        for map_ in reversed(self.maps):
+            z = map_.inv(z, t)
+        return z
+
     def should_eval(self, x, t):
         if self.scale == 0:
             return False
