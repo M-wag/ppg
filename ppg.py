@@ -345,6 +345,10 @@ class ScoreGatedDiracMixture(torch.nn.Module):
                                       channeled=self.channeled, means_has_mode_dim=means_has_mode_dim,
                                       mean_scale=self._mean_scale_arg)
 
+    @property
+    def nu(self):
+        return self.noise_gate.nu
+
     def extra_repr(self):
         lines = [
             f"  (score_fn): {self._score.__name__}",
@@ -431,6 +435,24 @@ class PushPullVF(torch.nn.Module):
         encoded_flat = self.encode(examples.reshape(B * N, *shp_data), t=None)[-1]
         encoded = encoded_flat.reshape(B, N, *encoded_flat.shape[1:])  # (B, N, *D')
         self.vf_inner = self.vf_inner.update(encoded)
+
+    @property
+    def nu(self):
+        return self.vf_inner.nu
+
+    @property
+    def noise_gate_inner(self):
+        return self.vf_inner.noise_gate
+    @property
+    def is_projection(self):
+        """True when all maps are linear and all pullbacks are PullbackLinear,
+        meaning encode→decode is an orthogonal projection."""
+        return all(isinstance(pb, PullbackLinear) for pb in self.pullbacks)
+
+    @property
+    def is_ambient(self):
+        """True when only map is AmbientMap"""
+        return all(isinstance(map_, AmbientLatentMap) for map_ in self.maps)
 
     def extra_repr(self):
         lines = [f"(scale): {self.scale} \n(pullbacks): "]
