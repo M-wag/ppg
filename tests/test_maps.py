@@ -1,6 +1,6 @@
 import pytest
 import torch
-from ppg import AmbientLatentMap, ChannelSelectMap, FlattenMap, MatrixLatentMap, RandomLinearLatentMap, IndexSelectMap
+from ppg import AmbientLatentMap, ChannelSelectMap, FlattenMap, MatrixLatentMap, RandomLinearLatentMap, CoordinateSelectMap
 
 
 class TestAmbientLatentMap:
@@ -255,57 +255,67 @@ class TestFlattenMap:
         assert torch.equal(x_rec, x)
 
 
-class TestIndexSelectMap:
+class TestCoordinateSelectMap:
 
     @pytest.mark.parametrize("indices", [[0, 2], [1], [0, 1, 2]])
     def test_forward_selects_correct_elements(self, indices):
-        m = IndexSelectMap(indices)
+        m = CoordinateSelectMap(indices)
         x = torch.randn(2, 5)
         z = m(x)
         assert z.shape == (2, len(indices))
         assert torch.equal(z, x[:, indices])
 
-    @pytest.mark.parametrize("indices", [[0, 2], [1], [0, 1, 3, 4]])
-    def test_round_trip(self, indices):
-        m = IndexSelectMap(indices)
-        x = torch.randn(2, 5)
-        assert torch.equal(m.inv(m(x)), x)
-
     @pytest.mark.parametrize("shape", [(5,), (2, 5), (2, 3, 4, 5)])
-    def test_round_trip_across_ranks(self, shape):
-        m = IndexSelectMap([0, 2])
+    def test_forward_across_shapes(self, shape):
+        m = CoordinateSelectMap([0, 2])
         x = torch.randn(*shape)
-        assert torch.equal(m.inv(m(x)), x)
+        z = m(x)
+        assert z.shape == (*shape[:-1], 2)
+        assert torch.equal(z, x[..., [0, 2]])
 
-    def test_complement_shape(self):
-        m = IndexSelectMap([0, 2])
-        x = torch.randn(2, 3, 5)
-        m(x)
-        assert m._complement.shape == (2, 3, 3)  # 5 - 2 selected
-
-    def test_complement_values(self):
-        m = IndexSelectMap([0, 2])
-        x = torch.randn(2, 5)
-        m(x)
-        complement_indices = [i for i in range(5) if i not in [0, 2]]
-        assert torch.equal(m._complement, x[:, complement_indices])
-
-    def test_inv_before_forward_raises(self):
-        m = IndexSelectMap([0, 1])
+    def test_inv_before_forward_raises_without_D(self):
+        m = CoordinateSelectMap([0, 1])
         with pytest.raises(RuntimeError):
             m.inv(torch.randn(2, 2))
 
+    def test_inv_works_without_forward_when_D_provided(self):
+        m = CoordinateSelectMap([0, 2], D=5)
+        z = torch.randn(2, 2)
+        out = m.inv(z)
+        assert out.shape == (2, 5)
+
+    def test_D_inferred_from_forward(self):
+        m = CoordinateSelectMap([0, 2])
+        x = torch.randn(2, 5)
+        m(x)
+        assert m.D == 5
+
+    def test_projection_is_idempotent(self):
+        """inv(forward(inv(forward(x)))) == inv(forward(x)) — true projection."""
+        m = CoordinateSelectMap([0, 2])
+        x = torch.randn(2, 5)
+        once = m.inv(m(x))
+        twice = m.inv(m(once))
+        assert torch.equal(once, twice)
+
+    def test_selected_indices_preserved_in_projection(self):
+        """inv(forward(x)) keeps selected coordinates, zeros the rest."""
+        m = CoordinateSelectMap([0, 2])
+        x = torch.randn(2, 5)
+        proj = m.inv(m(x))
+        assert torch.equal(proj[..., [0, 2]], x[..., [0, 2]])
+        assert torch.equal(proj[..., [1, 3, 4]], torch.zeros(2, 3))
+
     def test_non_sorted_indices_ordering_preserved(self):
-        m = IndexSelectMap([3, 1])
+        m = CoordinateSelectMap([3, 1], D=5)
         x = torch.randn(2, 5)
         z = m(x)
         assert torch.equal(z[:, 0], x[:, 3])
         assert torch.equal(z[:, 1], x[:, 1])
-        assert torch.equal(m.inv(z), x)
 
     def test_full_index_selection_is_identity(self):
         D = 5
-        m = IndexSelectMap(list(range(D)))
+        m = CoordinateSelectMap(list(range(D)))
         x = torch.randn(2, D)
         assert torch.equal(m(x), x)
         assert torch.equal(m.inv(m(x)), x)

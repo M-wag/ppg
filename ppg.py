@@ -584,34 +584,31 @@ class ChannelSelectMap(LatentMap):
         after = self._complement[:, self.idx:]
         return torch.cat([before, z, after], dim=1)
 
-class IndexSelectMap(LatentMap):
-    """Selects a subset of elements by index along the final dimension, storing the complement.
+class CoordinateSelectMap(LatentMap):
+    """Projects onto a subset of coordinate axes along the final dimension.
 
-    forward: (..., D) -> (..., len(indices))  — picks elements at `indices` along last dim, stashes rest.
-    inv:     (..., len(indices)) -> (..., D)  — scatters elements back, restores complement.
+    Equivalent to multiplying by a submatrix of the identity (P = I[indices, :]).
+    The pseudo-inverse P+ embeds back into D-dimensional space with zeros in the complement.
 
-    Note: inv relies on stored state from forward. Calling inv without a prior forward raises.
+    forward: (..., D) -> (..., len(indices))  — selects coordinates at `indices`.
+    inv:     (..., len(indices)) -> (..., D)  — embeds back with zeros elsewhere.
     """
 
-    def __init__(self, indices):
+    def __init__(self, indices, D=None):
         super().__init__()
         self.indices = list(indices)
-        self._complement_indices = None   # derived on first forward from D
-        self._complement = None           # stored on forward, used on inv
+        self.D = D   # can be set at construction time; otherwise inferred on first forward
 
     def forward(self, x, *args, **kwargs):
-        D = x.shape[-1]
-        self._complement_indices = [i for i in range(D) if i not in self.indices]
-        self._complement = x[..., self._complement_indices]
+        if self.D is None:
+            self.D = x.shape[-1]
         return x[..., self.indices]
 
     def inv(self, z, *args, **kwargs):
-        if self._complement is None:
-            raise RuntimeError("inv called before forward — no stored values to reconstruct from")
-        D = len(self.indices) + len(self._complement_indices)
-        out = torch.empty(*z.shape[:-1], D, dtype=z.dtype, device=z.device)
+        if self.D is None:
+            raise RuntimeError("inv called before forward — D is unknown")
+        out = torch.zeros(*z.shape[:-1], self.D, dtype=z.dtype, device=z.device)
         out[..., self.indices] = z
-        out[..., self._complement_indices] = self._complement
         return out
 
 
