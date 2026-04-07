@@ -821,29 +821,79 @@ def create_sgdm(type_gate, nu, means=None, noise_onset=float('inf'),
         attention_kwargs=attention_kwargs,
     )
 
-def create_ppg(vf_inner, pullbacks=None, maps=None, scale=1.0):
-    if maps is None:
-        maps = [AmbientLatentMap()]
-    if pullbacks is None:
-        pullbacks = [PullbackLinear()] * len(maps)
+def make_projection_matrix(dim_in, dim_out, n_features=1, orthonormal=True, seed=0, device=None):
+    """Create a projection matrix and its inverse.
 
-    return PushPullVF(vf_inner, maps, pullbacks, scale)
+    Returns (mat, mat_inv) where mat projects from dim_in to dim_out.
+    For orthonormal, mat_inv = Q (transpose of mat), so A^+ A = I on the subspace.
+    For gaussian, mat_inv = pinv(mat).
+    """
+    n_features = int(n_features)
+    dim_out = int(dim_out)
+    dim_in = int(dim_in)
+    g = torch.Generator().manual_seed(seed)
+    if orthonormal:
+        if n_features > 1:
+            raw = torch.randn((n_features, dim_in, dim_out), generator=g)
+            Q, _ = torch.linalg.qr(raw)
+            mat, mat_inv = Q.transpose(-2, -1), Q
+        else:
+            raw = torch.randn((dim_in, dim_out), generator=g)
+            Q, _ = torch.linalg.qr(raw)
+            mat, mat_inv = Q.T, Q
+    else:
+        if n_features > 1:
+            mat = torch.randn((n_features, dim_out, dim_in), generator=g)
+        else:
+            mat = torch.randn((dim_out, dim_in), generator=g)
+        mat_inv = torch.linalg.pinv(mat)
+    if device is not None:
+        mat = mat.to(device)
+        mat_inv = mat_inv.to(device)
+    return mat, mat_inv
 
-def create_ppg_linear(vf_inner, dim_in=None, dim_out=None, seed=0, n_features=None, scale=1.0, device=None,
-                      mat=None, mat_inv=None, channel_idx=None):
+
+def create_ppg_linear(vf_inner, dim_in=None, dim_out=None, seed=0, n_features=1,
+                      projection="orthonormal", scale=1.0, device=None,
+                      mat=None, mat_inv=None, indices=None,
+                      mean_scale=None):
+    """Build a PushPullVF with an optional linear projection.
+
+    When ``dim_in`` and ``dim_out`` are given, the projection type is set by ``projection``:
+      - ``"orthonormal"`` / ``"gaussian"`` — use ``mat``/``mat_inv`` if supplied, otherwise
+        create a random linear map via ``make_projection_matrix``.
+      - ``"coordinate"``                   — random coordinate subset; use ``indices`` if
+        supplied, otherwise sample ``dim_out`` indices from ``dim_in``.
+
+    When neither ``dim_in``/``dim_out`` nor ``indices``/``mat`` are given, an ambient
+    (identity) map is used.
+    """
     maps = []
-    if channel_idx is not None:
-        maps.append(ChannelSelectMap(idx=channel_idx))
-    if mat is not None:
+
+    if dim_out is not None and dim_in is not None:
+        dim_out = round(dim_out)
+        maps.append(FlattenMap(data_dim=1))
+        if projection == "coordinate":
+            if indices is None:
+                g = torch.Generator().manual_seed(seed)
+                indices = torch.randperm(dim_in, generator=g)[:dim_out].tolist()
+            maps.append(CoordinateSelectMap(indices))
+        else:
+            if mat is None:
+                orthonormal = (projection == "orthonormal")
+                mat, mat_inv = make_projection_matrix(
+                    dim_in, dim_out, n_features=n_features,
+                    orthonormal=orthonormal, seed=seed, device=device)
+            maps.append(MatrixLatentMap(mat, mat_inv=mat_inv, device=device))
+    elif indices is not None:
+        maps.append(FlattenMap(data_dim=1))
+        maps.append(CoordinateSelectMap(indices))
+    elif mat is not None:
         maps.append(FlattenMap(data_dim=1))
         maps.append(MatrixLatentMap(mat, mat_inv=mat_inv, device=device))
-    elif dim_in is not None and dim_out is not None:
-        maps.append(FlattenMap(data_dim=1))
-        if n_features == 1:
-            n_features = None
-        maps.append(RandomLinearLatentMap(seed, dim_in, dim_out, n_features, device=device))
     else:
         maps.append(AmbientLatentMap())
+
     pullbacks = [PullbackLinear()] * len(maps)
     ppg = PushPullVF(vf_inner, maps, pullbacks, scale)
     if device is not None:
