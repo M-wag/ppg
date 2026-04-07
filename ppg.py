@@ -440,9 +440,8 @@ class PushPullVF(torch.nn.Module):
         return self.vf_inner.noise_gate
     @property
     def is_projection(self):
-        """True when all maps are linear and all pullbacks are PullbackLinear,
-        meaning encode→decode is an orthogonal projection."""
-        return all(isinstance(pb, PullbackLinear) for pb in self.pullbacks)
+        """True when all maps are linear a meaning encode→decode is an orthogonal projection."""
+        return all(isinstance(_map, LinearLatentMap) for _map in self.maps) 
 
     @property
     def is_ambient(self):
@@ -488,47 +487,63 @@ class LatentMap(torch.nn.Module):
     def __init__(self):
         super().__init__()
         self.is_channeled = False
-    
+
     def forward(self, x, *args, **kwargs):
         """Encode x to latent space"""
         raise NotImplementedError
-        
+
     def inv(self, z, *args, **kwargs):
         """Decode z back to original space"""
         raise NotImplementedError
 
-@registry_maps.register("ambient")
-class AmbientLatentMap(LatentMap):
-    def __init__(self):
+
+class LinearLatentMap(LatentMap):
+    """Base class for latent maps that are linear.
+
+    Subclasses set ``dim_in`` at construction when the input dimension is known,
+    or lazily on the first ``forward`` call when it is not.
+    """
+    is_linear = True
+
+    def __init__(self, dim_in=None):
         super().__init__()
-        self.is_channeled = False
-    
+        self.dim_in = dim_in
+
+
+@registry_maps.register("ambient")
+class AmbientLatentMap(LinearLatentMap):
+    def __init__(self):
+        super().__init__(dim_in=None)   # inferred on first forward
+
     def forward(self, x, *args, **kwargs):
+        if self.dim_in is None:
+            self.dim_in = x.shape[-1]
         return x
-    
+
     def inv(self, z, *args, **kwargs):
         return z
 
-class MatrixLatentMap(LatentMap):
+class MatrixLatentMap(LinearLatentMap):
     """Linear map defined by a matrix and its (pseudo-)inverse.
 
     mat rank 2 (L, D):    x (*, D) -> z (*, L)        [unchanneled]
     mat rank 3 (C, L, D): x (*, D) -> z (*, C, L)     [channeled]
+    ``dim_in`` is L (the inner space dimension per feature).
     """
 
     def __init__(self, mat: torch.Tensor, mat_inv: torch.Tensor = None, device=None):
-        super().__init__()
+        if mat.ndim not in (2, 3):
+            raise ValueError(f"mat must be rank 2 or 3, got rank {mat.ndim}")
+        super().__init__(dim_in=mat.shape[-2])
 
         if mat.ndim == 2:
             self.is_channeled = False
             self._forward = self._forward_unchanneled
             self._inv = self._inv_unchanneled
-        elif mat.ndim == 3:
+        else:
             self.is_channeled = True
             self._forward = self._forward_channeled
             self._inv = self._inv_channeled
-        else:
-            raise ValueError(f"mat must be rank 2 or 3, got rank {mat.ndim}")
 
         if device is not None:
             mat = mat.to(device)
@@ -557,34 +572,7 @@ class MatrixLatentMap(LatentMap):
     def _inv_channeled(self, z):
         return torch.einsum("cdl, ...cl -> ...d", self.mat_inv, z)
 
-class ChannelSelectMap(LatentMap):
-    """Selects a single channel, storing the complement for reconstruction.
-
-    forward: (B, C, ...) -> (B, 1, ...)  — picks channel `idx`, stashes the other C-1 channels.
-    inv:     (B, 1, ...) -> (B, C, ...)  — splices z back at `idx`, restores the rest from memory.
-
-    Note: inv relies on stored state from forward. Calling inv without a prior forward raises.
-    """
-
-    def __init__(self, idx: int = 0):
-        super().__init__()
-        self.idx = idx
-        self._complement = None   # stored on forward, consumed on inv
-
-    def forward(self, x, *args, **kwargs):
-        # Store complement (all channels except idx)
-        self._complement = torch.cat([x[:, :self.idx], x[:, self.idx+1:]], dim=1)
-        return x[:, self.idx].unsqueeze(1)
-
-    def inv(self, z, *args, **kwargs):
-        if self._complement is None:
-            raise RuntimeError("inv called before forward — no stored channels to reconstruct from")
-        # Splice z back at idx
-        before = self._complement[:, :self.idx]
-        after = self._complement[:, self.idx:]
-        return torch.cat([before, z, after], dim=1)
-
-class CoordinateSelectMap(LatentMap):
+class CoordinateSelectMap(LinearLatentMap):
     """Projects onto a subset of coordinate axes along the final dimension.
 
     Equivalent to multiplying by a submatrix of the identity (P = I[indices, :]).
@@ -592,48 +580,25 @@ class CoordinateSelectMap(LatentMap):
 
     forward: (..., D) -> (..., len(indices))  — selects coordinates at `indices`.
     inv:     (..., len(indices)) -> (..., D)  — embeds back with zeros elsewhere.
+    ``dim_in`` is len(indices) (the inner space dimension).
     """
 
     def __init__(self, indices, D=None):
-        super().__init__()
+        super().__init__(dim_in=len(indices))
         self.indices = list(indices)
-        self.D = D   # can be set at construction time; otherwise inferred on first forward
+        self._D = D   # full input dimension; inferred on first forward if not supplied
 
     def forward(self, x, *args, **kwargs):
-        if self.D is None:
-            self.D = x.shape[-1]
+        if self._D is None:
+            self._D = x.shape[-1]
         return x[..., self.indices]
 
     def inv(self, z, *args, **kwargs):
-        if self.D is None:
+        if self._D is None:
             raise RuntimeError("inv called before forward — D is unknown")
-        out = torch.zeros(*z.shape[:-1], self.D, dtype=z.dtype, device=z.device)
+        out = torch.zeros(*z.shape[:-1], self._D, dtype=z.dtype, device=z.device)
         out[..., self.indices] = z
         return out
-
-
-@registry_maps.register("linear")
-class RandomLinearLatentMap(LatentMap):
-    def __init__(self, seed: int, dim_in: int, dim_out: int, n_features=None, device=None):
-        super().__init__()
-
-        if n_features is not None and (not isinstance(n_features, int) or n_features < 1):
-            raise ValueError(f"n_features must be a positive integer or None, got {n_features}")
-
-        g = torch.Generator().manual_seed(seed)
-        if isinstance(n_features, int) and n_features > 1:
-            shp_mat = (n_features, dim_out, dim_in)
-        else:
-            shp_mat = (dim_out, dim_in)
-        mat = torch.randn(shp_mat, generator=g)
-        self.matrix_map = MatrixLatentMap(mat, device=device)
-        self.is_channeled = self.matrix_map.is_channeled
-
-    def forward(self, x, *args, **kwargs):
-        return self.matrix_map.forward(x)
-
-    def inv(self, z, *args, **kwargs):
-        return self.matrix_map.inv(z)
 
 @registry_maps.register("hf")
 class HFLatentMap(LatentMap):

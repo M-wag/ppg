@@ -277,10 +277,10 @@ class TestMeansShapeConvention:
     @pytest.mark.parametrize("data_shape", [(3,), (4, 8, 8)])
     def test_ppg_update_means_shape(self, data_shape):
         """PushPullVF.update passes examples without mode dim; inner vf should add it."""
-        from ppg import create_sgdm, create_ppg, EasyDictNested
+        from ppg import create_sgdm, create_ppg_linear, EasyDictNested
 
         sgdm = create_sgdm(type_gate="quadratic", nu=5.0)
-        ppg = create_ppg(vf_inner=sgdm)
+        ppg = create_ppg_linear(vf_inner=sgdm)
 
         examples = torch.randn(2, *data_shape)
         state = EasyDictNested(examples=examples)
