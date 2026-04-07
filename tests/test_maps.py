@@ -1,6 +1,6 @@
 import pytest
 import torch
-from ppg import AmbientLatentMap, ChannelSelectMap, FlattenMap, MatrixLatentMap, RandomLinearLatentMap, CoordinateSelectMap
+from ppg import AmbientLatentMap, FlattenMap, MatrixLatentMap, CoordinateSelectMap
 
 
 class TestAmbientLatentMap:
@@ -100,25 +100,19 @@ class TestMatrixLatentMap:
 
 
 # ---------------------------------------------------------------------------
-# Shared parametrized tests: MatrixLatentMap and RandomLinearLatentMap
+# Shared fixtures for MatrixLatentMap shape/round-trip tests
 # ---------------------------------------------------------------------------
 
-@pytest.fixture(params=["matrix", "random_linear"])
-def unchanneled_map(request):
-    if request.param == "matrix":
-        return MatrixLatentMap(torch.randn(8, 4))
-    else:
-        m = RandomLinearLatentMap(seed=42, dim_in=4, dim_out=8)
-        return m.matrix_map
+@pytest.fixture
+def unchanneled_map():
+    g = torch.Generator().manual_seed(42)
+    return MatrixLatentMap(torch.randn(8, 4, generator=g))
 
 
-@pytest.fixture(params=["matrix", "random_linear"])
-def channeled_map(request):
-    if request.param == "matrix":
-        return MatrixLatentMap(torch.randn(5, 6, 4))
-    else:
-        m = RandomLinearLatentMap(seed=42, dim_in=4, dim_out=6, n_features=5)
-        return m.matrix_map
+@pytest.fixture
+def channeled_map():
+    g = torch.Generator().manual_seed(42)
+    return MatrixLatentMap(torch.randn(5, 6, 4, generator=g))
 
 
 class TestSharedLinearMapBehavior:
@@ -150,72 +144,6 @@ class TestSharedLinearMapBehavior:
         twice = unchanneled_map.inv(unchanneled_map(once))
         assert torch.allclose(once, twice, atol=1e-5)
 
-
-# ---------------------------------------------------------------------------
-# RandomLinearLatentMap-specific tests
-# ---------------------------------------------------------------------------
-
-class TestRandomLinearLatentMap:
-
-    def test_deterministic_given_same_seed(self):
-        m1 = RandomLinearLatentMap(seed=123, dim_in=4, dim_out=8)
-        m2 = RandomLinearLatentMap(seed=123, dim_in=4, dim_out=8)
-        assert torch.equal(m1.matrix_map.mat, m2.matrix_map.mat)
-
-    def test_different_seeds_produce_different_matrices(self):
-        m1 = RandomLinearLatentMap(seed=1, dim_in=4, dim_out=8)
-        m2 = RandomLinearLatentMap(seed=2, dim_in=4, dim_out=8)
-        assert not torch.equal(m1.matrix_map.mat, m2.matrix_map.mat)
-
-    def test_n_features_produces_channeled_map(self):
-        m = RandomLinearLatentMap(seed=42, dim_in=4, dim_out=6, n_features=5)
-        assert m.is_channeled is True
-        assert m.matrix_map.mat.shape == (5, 6, 4)
-
-    def test_no_n_features_produces_unchanneled_map(self):
-        m = RandomLinearLatentMap(seed=42, dim_in=4, dim_out=8)
-        assert m.is_channeled is False
-        assert m.matrix_map.mat.ndim == 2
-
-
-class TestChannelSelectMap:
-
-    @pytest.mark.parametrize("idx, C", [(0, 4), (2, 4), (3, 4)])
-    def test_forward_selects_right_channel(self, idx, C):
-        m = ChannelSelectMap(idx=idx)
-        x = torch.randn(2, C, 8, 8)
-        z = m(x)
-        assert z.shape == (2, 1, 8, 8)
-        assert torch.equal(z, x[:, idx].unsqueeze(1))
-
-    @pytest.mark.parametrize("idx", [0, 1, 3])
-    def test_round_trip(self, idx):
-        m = ChannelSelectMap(idx=idx)
-        x = torch.randn(2, 4, 8, 8)
-        x_rec = m.inv(m(x))
-        assert torch.equal(x_rec, x)
-
-    def test_inv_before_forward_raises(self):
-        m = ChannelSelectMap(idx=0)
-        z = torch.randn(2, 1, 8, 8)
-        with pytest.raises(RuntimeError):
-            m.inv(z)
-
-    def test_complement_shape(self):
-        m = ChannelSelectMap(idx=1)
-        x = torch.randn(2, 4, 8, 8)
-        m(x)
-        assert m._complement.shape == (2, 3, 8, 8)
-
-    def test_channel_ordering_preserved(self):
-        m = ChannelSelectMap(idx=2)
-        # Each channel is a distinct constant
-        x = torch.zeros(1, 4, 3, 3)
-        for c in range(4):
-            x[:, c] = float(c)
-        x_rec = m.inv(m(x))
-        for c in range(4):
-            assert torch.all(x_rec[:, c] == float(c))
 
 
 class TestFlattenMap:
@@ -288,7 +216,7 @@ class TestCoordinateSelectMap:
         m = CoordinateSelectMap([0, 2])
         x = torch.randn(2, 5)
         m(x)
-        assert m.D == 5
+        assert m._D == 5
 
     def test_projection_is_idempotent(self):
         """inv(forward(inv(forward(x)))) == inv(forward(x)) — true projection."""
