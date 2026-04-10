@@ -101,10 +101,11 @@ def replace_placeholders(data, fill_ins, placeholder_prefix='__fill_in_later_'):
 # Sigmoidal time gating functions.
 
 class NoiseGate(torch.nn.Module):
-    def __init__(self, type_gate: str, nu: float,   noise_onset : float = float('inf'), decimals: int=4):
+    def __init__(self, type_gate: str, nu: float,   noise_onset : float = float('inf'), decimals: int=4, n: int=3):
         super().__init__()
-        self.type_gate = type_gate  
+        self.type_gate = type_gate
         self.decimals=decimals
+        self.n = n
         self.register_buffer("nu", torch.tensor(nu))
         self.register_buffer("noise_onset", torch.tensor(noise_onset))
 
@@ -112,6 +113,8 @@ class NoiseGate(torch.nn.Module):
             self._gate = self._quadratic_gate
         elif type_gate == "heaviside":
             self._gate = self._heaviside_gate
+        elif type_gate == "hill":
+            self._gate = self._hill_gate
         else:
             raise ValueError(f"Unknown gating type: {type_gate!r}")
 
@@ -123,6 +126,9 @@ class NoiseGate(torch.nn.Module):
 
     def _quadratic_gate(self, noise):
         return noise**2 / (noise**2 + self.nu**2)
+
+    def _hill_gate(self, noise):
+        return noise**self.n / (noise**self.n + self.nu**self.n)
 
     def _heaviside_gate(self, noise):
         if noise >= self.round(self.nu):
