@@ -370,7 +370,7 @@ class ScoreGatedDiracMixture(torch.nn.Module):
 class PushPullVF(torch.nn.Module):
     def __init__(
         self,
-        vector_field,       # Vector field for most inner space 
+        vector_field,       # Vector field for most inner space
         maps,               # Mappings from ambient space to feature space f(x, t) = z, with inv g(z, t) = x
         pullbacks,          # Operation defining how to map V(z, t) to V(x, t)
         scale=1.0,          # Scaling of the gradients
@@ -380,6 +380,7 @@ class PushPullVF(torch.nn.Module):
         self.maps = torch.nn.ModuleList(maps)
         self.pullbacks = pullbacks
         self.scale = scale
+
 
     def forward(self, x, t):
         if self.should_eval(x, t):
@@ -446,8 +447,8 @@ class PushPullVF(torch.nn.Module):
         return self.vf_inner.noise_gate
     @property
     def is_projection(self):
-        """True when all maps are linear a meaning encode→decode is an orthogonal projection."""
-        return all(isinstance(_map, LinearLatentMap) for _map in self.maps) 
+        """True when all pulbacks are linear a meaning encode→decode is an orthogonal projection."""
+        return all(isinstance(pb, PullbackLinear) for pb in self.pullbacks) 
 
     @property
     def is_ambient(self):
@@ -506,14 +507,26 @@ class LatentMap(torch.nn.Module):
 class LinearLatentMap(LatentMap):
     """Base class for latent maps that are linear.
 
-    Subclasses set ``dim_in`` at construction when the input dimension is known,
-    or lazily on the first ``forward`` call when it is not.
+    Subclasses implement ``_inv`` (raw inverse) and expose a ``projection_ratio``
+    property (returns None by default).
+    ``dim_in`` is set at construction when known, or lazily on the first forward call.
     """
     is_linear = True
 
     def __init__(self, dim_in=None):
         super().__init__()
         self.dim_in = dim_in
+
+    @property
+    def projection_ratio(self):
+        """L / D: ratio of projected to ambient dimensions. None if unknown."""
+        return None   # subclasses override when the ambient dimension is known
+
+    def inv(self, z, *args, **kwargs):
+        return self._inv(z, *args, **kwargs)
+
+    def _inv(self, z, *args, **kwargs):
+        raise NotImplementedError
 
 
 @registry_maps.register("ambient")
@@ -526,8 +539,9 @@ class AmbientLatentMap(LinearLatentMap):
             self.dim_in = x.shape[-1]
         return x
 
-    def inv(self, z, *args, **kwargs):
+    def _inv(self, z, *args, **kwargs):
         return z
+
 
 class MatrixLatentMap(LinearLatentMap):
     """Linear map defined by a matrix and its (pseudo-)inverse.
@@ -535,21 +549,23 @@ class MatrixLatentMap(LinearLatentMap):
     mat rank 2 (L, D):    x (*, D) -> z (*, L)        [unchanneled]
     mat rank 3 (C, L, D): x (*, D) -> z (*, C, L)     [channeled]
     ``dim_in`` is L (the inner space dimension per feature).
+
     """
 
     def __init__(self, mat: torch.Tensor, mat_inv: torch.Tensor = None, device=None):
         if mat.ndim not in (2, 3):
             raise ValueError(f"mat must be rank 2 or 3, got rank {mat.ndim}")
         super().__init__(dim_in=mat.shape[-2])
+        self._dim_out = mat.shape[-1]
 
         if mat.ndim == 2:
             self.is_channeled = False
-            self._forward = self._forward_unchanneled
-            self._inv = self._inv_unchanneled
+            self._dispatch_fwd = self._forward_unchanneled
+            self._dispatch_inv = self._inv_unchanneled
         else:
             self.is_channeled = True
-            self._forward = self._forward_channeled
-            self._inv = self._inv_channeled
+            self._dispatch_fwd = self._forward_channeled
+            self._dispatch_inv = self._inv_channeled
 
         if device is not None:
             mat = mat.to(device)
@@ -560,11 +576,15 @@ class MatrixLatentMap(LinearLatentMap):
         self.register_buffer('mat', mat)
         self.register_buffer('mat_inv', mat_inv)
 
-    def forward(self, x, *args, **kwargs):
-        return self._forward(x)
+    @property
+    def projection_ratio(self):
+        return self.dim_in / self._dim_out   # L / D
 
-    def inv(self, z, *args, **kwargs):
-        return self._inv(z)
+    def forward(self, x, *args, **kwargs):
+        return self._dispatch_fwd(x)
+
+    def _inv(self, z, *args, **kwargs):
+        return self._dispatch_inv(z)
 
     def _forward_unchanneled(self, x):
         return torch.einsum("ld, ...d -> ...l", self.mat, x)
@@ -594,17 +614,24 @@ class CoordinateSelectMap(LinearLatentMap):
         self.indices = list(indices)
         self._D = D   # full input dimension; inferred on first forward if not supplied
 
+    @property
+    def projection_ratio(self):
+        if self._D is None:
+            return None
+        return self.dim_in / self._D   # L / D
+
     def forward(self, x, *args, **kwargs):
         if self._D is None:
             self._D = x.shape[-1]
         return x[..., self.indices]
 
-    def inv(self, z, *args, **kwargs):
+    def _inv(self, z, *args, **kwargs):
         if self._D is None:
             raise RuntimeError("inv called before forward — D is unknown")
         out = torch.zeros(*z.shape[:-1], self._D, dtype=z.dtype, device=z.device)
         out[..., self.indices] = z
         return out
+
 
 @registry_maps.register("hf")
 class HFLatentMap(LatentMap):
@@ -653,7 +680,7 @@ class FlattenMap(LatentMap):
     """
 
     def __init__(self, data_dim=1):
-        super().__init__()
+        super().__init__() 
         if data_dim < 1:
             raise RuntimeError(
                 f"data_dim must be >= 1 to preserve batch dim, got {data_dim}"
@@ -781,9 +808,10 @@ def type_is_linear(type_):
 # Builder for ScoreGatedDiracMixture
 
 def create_sgdm(type_gate, nu, means=None, noise_onset=float('inf'),
-                 noise="edm", channeled=False, mean_scale=None, attention_kwargs={}):
+                 noise="edm", channeled=False, mean_scale=None, attention_kwargs={},
+                 gate_n=3):
 
-    noise_gate = NoiseGate(type_gate=type_gate, nu=nu, noise_onset=noise_onset)
+    noise_gate = NoiseGate(type_gate=type_gate, nu=nu, noise_onset=noise_onset, n=gate_n)
     noise_fn, _ = registry_noise[match_args_to_noise(noise)](noise)
     return ScoreGatedDiracMixture(
         means, noise_gate, noise_fn,
