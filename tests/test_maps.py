@@ -81,13 +81,13 @@ class TestMatrixLatentMap:
     def test_is_channeled_flag(self):
         m_unch = MatrixLatentMap(torch.randn(6, 4))
         assert m_unch.is_channeled == False
-        assert m_unch._forward == m_unch._forward_unchanneled
-        assert m_unch._inv == m_unch._inv_unchanneled
+        assert m_unch._dispatch_fwd == m_unch._forward_unchanneled
+        assert m_unch._dispatch_inv == m_unch._inv_unchanneled
 
         m_ch = MatrixLatentMap(torch.randn(3, 6, 4))
         assert m_ch.is_channeled == True
-        assert m_ch._forward == m_ch._forward_channeled
-        assert m_ch._inv == m_ch._inv_channeled
+        assert m_ch._dispatch_fwd == m_ch._forward_channeled
+        assert m_ch._dispatch_inv == m_ch._inv_channeled
 
     def test_projection_is_idempotent(self):
         """inv(forward(inv(forward(x)))) == inv(forward(x))."""
