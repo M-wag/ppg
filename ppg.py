@@ -797,47 +797,100 @@ def make_projection_matrix(dim_in, dim_out, n_features=1, orthonormal=True, seed
     return mat, mat_inv
 
 
-def create_ppg_linear(vf_inner, dim_in=None, dim_out=None, seed=0, n_features=1,
-                      projection="orthonormal", scale=1.0, device=None,
-                      mat=None, mat_inv=None, indices=None,
-                      mean_scale=None):
-    """Build a PushPullVF with an optional linear projection.
+#----------------------------------------------------------------------------
+# Registry of linear-projection map makers.
+#
+# Each maker has signature: fn(device, **projection_kwargs) -> list[LatentMap]
+# and owns the full map sequence for its projection (including FlattenMap if needed).
+# Randomness is a per-projection concern: makers that need a seed take one via kwargs.
 
-    When ``dim_in`` and ``dim_out`` are given, the projection type is set by ``projection``:
-      - ``"orthonormal"`` / ``"gaussian"`` — use ``mat``/``mat_inv`` if supplied, otherwise
-        create a random linear map via ``make_projection_matrix``.
-      - ``"coordinate"``                   — random coordinate subset; use ``indices`` if
-        supplied, otherwise sample ``dim_out`` indices from ``dim_in``.
+registry_map_makers = Registry()
 
-    When neither ``dim_in``/``dim_out`` nor ``indices``/``mat`` are given, an ambient
-    (identity) map is used.
+
+@registry_map_makers.register("ambient")
+def _make_ambient(device=None):
+    return [AmbientLatentMap()]
+
+
+@registry_map_makers.register("orthonormal")
+def _make_orthonormal(dim_in, dim_out, n_features=1, seed=0, device=None):
+    mat, mat_inv = make_projection_matrix(
+        dim_in, round(dim_out), n_features=n_features,
+        orthonormal=True, seed=seed, device=device)
+    return [FlattenMap(data_dim=1), MatrixLatentMap(mat, mat_inv=mat_inv, device=device)]
+
+
+@registry_map_makers.register("gaussian")
+def _make_gaussian(dim_in, dim_out, n_features=1, seed=0, device=None):
+    mat, mat_inv = make_projection_matrix(
+        dim_in, round(dim_out), n_features=n_features,
+        orthonormal=False, seed=seed, device=device)
+    return [FlattenMap(data_dim=1), MatrixLatentMap(mat, mat_inv=mat_inv, device=device)]
+
+
+@registry_map_makers.register("coordinate")
+def _make_coordinate(dim_in=None, dim_out=None, indices=None, seed=0, device=None):
+    if indices is None:
+        g = torch.Generator().manual_seed(seed)
+        indices = torch.randperm(dim_in, generator=g)[:round(dim_out)].tolist()
+    return [FlattenMap(data_dim=1), CoordinateSelectMap(indices)]
+
+
+def _dct2_matrix(N):
+    """Orthonormal DCT-II matrix of shape (N, N): rows are basis functions, row 0 = DC."""
+    n = torch.arange(N, dtype=torch.float64)
+    k = n.unsqueeze(1)
+    M = torch.cos(torch.pi * (2 * n + 1) * k / (2 * N))
+    alpha = torch.full((N,), (2.0 / N) ** 0.5, dtype=torch.float64)
+    alpha[0] = (1.0 / N) ** 0.5
+    return (alpha.unsqueeze(1) * M).to(torch.float32)
+
+
+@registry_map_makers.register("lowpass")
+def _make_lowpass(shape, dim_out, device=None):
+    """Per-channel 2D DCT-II lowpass.
+
+    Applies a 2D DCT independently on each spatial channel of the input
+    (laid out as ``shape = (C, H, W)`` before FlattenMap) and keeps the
+    ``dim_out`` lowest-frequency bins per channel, in zigzag order (by
+    ``kh + kw``, tiebreak by ``kh``). Output dim = ``C * dim_out``.
     """
-    maps = []
+    C, H, W = shape
+    dim_out = round(dim_out)
+    D_2d = torch.kron(_dct2_matrix(H), _dct2_matrix(W))  # (H*W, H*W), row = kh*W + kw
+    order = sorted(range(H * W), key=lambda i: (i // W + i % W, i // W))
+    keep = torch.tensor(order[:dim_out], dtype=torch.long)
+    D_trunc = D_2d[keep]  # (dim_out, H*W)
+    mat = torch.kron(torch.eye(C), D_trunc)  # (C*dim_out, C*H*W)
+    return [FlattenMap(data_dim=1), MatrixLatentMap(mat, mat_inv=mat.T, device=device)]
 
-    if dim_out is not None and dim_in is not None:
-        dim_out = round(dim_out)
-        maps.append(FlattenMap(data_dim=1))
-        if projection == "coordinate":
-            if indices is None:
-                g = torch.Generator().manual_seed(seed)
-                indices = torch.randperm(dim_in, generator=g)[:dim_out].tolist()
-            maps.append(CoordinateSelectMap(indices))
-        else:
-            if mat is None:
-                orthonormal = (projection == "orthonormal")
-                mat, mat_inv = make_projection_matrix(
-                    dim_in, dim_out, n_features=n_features,
-                    orthonormal=orthonormal, seed=seed, device=device)
-            maps.append(MatrixLatentMap(mat, mat_inv=mat_inv, device=device))
-    elif indices is not None:
-        maps.append(FlattenMap(data_dim=1))
-        maps.append(CoordinateSelectMap(indices))
-    elif mat is not None:
-        maps.append(FlattenMap(data_dim=1))
-        maps.append(MatrixLatentMap(mat, mat_inv=mat_inv, device=device))
-    else:
-        maps.append(AmbientLatentMap())
 
+def create_linear_maps(mat=None, mat_inv=None, projection=None,
+                       projection_kwargs=None, device=None):
+    """Build a ready-to-use list of maps for a linear PPG.
+
+    Pass either a pre-built ``mat`` (with optional ``mat_inv``), or a ``projection``
+    name that dispatches through ``registry_map_makers`` with ``projection_kwargs``.
+    Any randomness (seeds) lives inside ``projection_kwargs``.
+    """
+    if mat is not None:
+        return [FlattenMap(data_dim=1), MatrixLatentMap(mat, mat_inv=mat_inv, device=device)]
+    if projection is None:
+        projection = "ambient"
+    kwargs = projection_kwargs or {}
+    return registry_map_makers[projection](device=device, **kwargs)
+
+
+def create_ppg_linear(vf_inner, mat=None, mat_inv=None, projection=None,
+                      projection_kwargs=None, scale=1.0, device=None):
+    """Build a PushPullVF with a linear projection.
+
+    See ``create_linear_maps`` for how ``mat``/``projection``/``projection_kwargs``
+    are interpreted.
+    """
+    maps = create_linear_maps(
+        mat=mat, mat_inv=mat_inv, projection=projection,
+        projection_kwargs=projection_kwargs, device=device)
     pullbacks = [PullbackLinear()] * len(maps)
     ppg = PushPullVF(vf_inner, maps, pullbacks, scale)
     if device is not None:
