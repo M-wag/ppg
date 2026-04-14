@@ -749,84 +749,6 @@ def build_noise_edm(*args):
 
     return noise, noise_dot
 
-# Functions which match a specific set of arguments to a type of object
-#----------------------------------------------------------------------------
-
-# Specification for latents
-# <LatentAmbient>   := "ambient"
-# <LatentLinear>    := {seed : _, dim_in: _, dim_out: _, n_features: _}
-# <LatentUNetAttn>  := {net : _, attribute: "attention", index : _}
-# <LatentUNetSkip>  := {net : _, attribute: "skip", index : _}
-# <LatentHF>        := {"autoencoder" : _, "id": _}
-
-def match_args_to_map(args):
-
-    if args == "ambient":
-        return "ambient"
-    if args == "flatten":
-        return "flatten"
-    if isinstance(args, dict):
-        keys = set(args)
-        if {"seed", "dim_in", "dim_out", "n_features"}.issubset(keys):
-            return "linear_ch"
-        if {"seed", "dim_in", "dim_out"}.issubset(keys):
-            return "linear"
-        if {"net", "attribute", "index"}.issubset(keys) and args["attribute"] == "attention":
-            return "unet-attn"
-        if {"net", "attribute", "index"}.issubset(keys) and args["attribute"] == "skip":
-            return "unet-skip"
-        if {"autoencoder", "name"}.issubset(keys):
-            return "hf"
-    raise ValueError(f"Unrecognized map/map_inv args: {set(args) if isinstance(args, dict) else args!r}")
-
-# Specification for vectorfield
-# <VectorField>         := {features_template: _,  noise_gate: _, args_noise: _}
-# <GuidanceVectorField> := {latent: _, vectorfield:_, noise: _}
-
-def match_args_to_vectorfield(args):
-    if not isinstance(args, dict):
-        raise ValueError("args vectorfield should be dict, got type {type(args)!r}")
-
-    required_args_gvf = set(["latent", "vectorfield", "noise"])
-    required_args_vf = set(["features_template", "noise_gate", "args_noise"])
-
-    keys = set(args)
-    if required_args_gvf.issubset(keys):
-        return "gvf"
-    elif required_args_vf.issubset(keys):
-        return "vf"
-    raise ValueError(f"Unrecognized vectorfield args: {set(args)!r}")
-        
-# Specification for pullback
-# <PullbacLinear>   := None
-# <PullbackJVP>     := "jvp"
-# <PullbackNumdiff> := {"step_size_slope" : _, "step_size_slope" : _}
-
-def match_args_to_pullback(args):
-    if args is None:
-        return "linear"
-    if args == "jvp":
-        return "jvp"
-    if isinstance(args, dict) and {"step_size_slope", "step_size_intercept"}.issubset(args):
-        return "numdiff"
-    raise ValueError(f"Unrecognized pullback args: {args!r}")
-
-# Only accept EDM noise schedule
-def match_args_to_noise(args):
-    if args != "edm":
-        raise ValueError
-
-    return "edm"
-
-#----------------------------------------------------------------------------
-# Determnine if a type or args of latent is linear
-
-def args_is_linear(args):
-    return type_is_linear(match_args_to_map(args))
-
-def type_is_linear(type_):
-    return type_ in ["ambient", "linear", "linear_ch", "flatten"]
-    
 #----------------------------------------------------------------------------
 # Builder for ScoreGatedDiracMixture
 
@@ -835,7 +757,7 @@ def create_sgdm(type_gate, nu, means=None, noise_onset=float('inf'),
                  gate_n=3):
 
     noise_gate = NoiseGate(type_gate=type_gate, nu=nu, noise_onset=noise_onset, n=gate_n)
-    noise_fn, _ = registry_noise[match_args_to_noise(noise)](noise)
+    noise_fn, _ = registry_noise["edm"](noise)
     return ScoreGatedDiracMixture(
         means, noise_gate, noise_fn,
         channeled=channeled,
@@ -922,116 +844,16 @@ def create_ppg_linear(vf_inner, dim_in=None, dim_out=None, seed=0, n_features=1,
         ppg = ppg.to(device)
     return ppg
 
-#----------------------------------------------------------------------------
-# Builder for Push Pull Vectorfield
 
-class BuilderPushPullVF:
-    def __init__(self, args):
-        raise NotImplementedError(f"Function has not been tested and should not be used")
-        self.set_args(args)
+def create_ppg_nonlinear(vf_inner, fwd, inv, pullback="jvp",
+                         pullback_kwargs=None, scale=1.0, device=None):
+    """Build a PushPullVF from a nonlinear (fwd, inv) pair."""
+    maps = [FunctionMap(fwd, inv)]
+    pb_kwargs = pullback_kwargs or {}
+    pullbacks = [registry_pullback[pullback](pb_kwargs)]
+    ppg = PushPullVF(vf_inner, maps, pullbacks, scale)
+    if device is not None:
+        ppg = ppg.to(device)
+    return ppg
 
-    def set_args(self, args):
-        # convert to EasyDict
-        self.args = EasyDictNested(args)
-
-        # insert non-serializable referenced variables
-        if hasattr(self.args, "references"):
-            self.replace_placeholders(self.args.references)
-
-        # ensure maps, maps_invs and pullbacks are list of EasyDicts
-        for key in ("maps", "maps_invs", "pullbacks"):
-            if key in self.args:
-                if isinstance(self.args[key], list):
-                    self.args[key] = [EasyDictNested(d) for d in self.args[key]]
-                else:
-                    self.args[key] = [self.args[key]]
-    
-    def replace_placeholders(self, references):
-        for key, val in self.args.items():
-            if key == "references":
-                pass
-            self.args[key] = replace_placeholders(val, references, placeholder_prefix="__REF__")
-
-    def set_examples(self, examples):
-        self.args.vector_field.means = examples
-
-    def build(self, *, device=None):
-        maps, pullbacks = self.build_maps_and_pullbacks()
-        if device: maps = [map_.to(device) for map_ in maps]
-        vector_field = self.build_vf(maps)
-        scale = self.args.scale if hasattr(self.args, "scale") else 1.0
-        ppvf = PushPullVF(vector_field, maps, pullbacks, scale)
-        return ppvf
-
-    def build_maps_and_pullbacks(self):
-        maps = torch.nn.ModuleList([])
-        pullbacks = []
-
-        # Merge batch and compoennt dimension
-        examples = self.args.vector_field.means
-        B, N, *shp_data = examples.shape
-        examples_encoded = examples.reshape(B*N, *shp_data)
-
-        for i, args_map in enumerate(self.args.maps):
-            # Handle possible none values in args.maps_invs or args.pullbacks
-            args_map_inv = self.args.maps_inv[i] if hasattr(self.args, "maps_inv") else None
-            args_pullback = self.args.pullbacks[i] if hasattr(self.args, "pullbacks") else None
-            # Infer type of map function from args 
-            type_map = match_args_to_map(args_map)
-            type_map_inv = match_args_to_pullback(args_map_inv) if args_map_inv else type_map  # Copy type from type_map if no args for inverse passed
-
-            # Infer type of pullack from args
-            type_pullback = match_args_to_pullback(args_pullback)
-            if type_is_linear(type_map) and (args_pullback) is not None:
-                raise ValueError(f"Evaluator args can only be passed when type_map_inv is nonlinear, \n" 
-                                 f"got type map : {type_map_inv} and args_pullback : {args_pullback} ")
-            if not type_is_linear(type_map) and (args_pullback) is None:
-                raise ValueError(f"Evaluator args must passed when type_map_inv is nonlinear, \n" 
-                                 f"got type map : {type_map_inv} and args_pullback : {args_pullback} ")
-
-            # Build maps from from registry
-            map_ = registry_maps[type_map](**args_map) if isinstance(args_map, dict) else registry_maps[type_map]()
-            # Build pullback from registry
-            pullback = registry_pullback[type_pullback](args_pullback)
-            # append to list 
-            maps.append(map_)
-            pullbacks.append(pullback)
-            
-        return maps, pullbacks
-        
-    def build_vf(self, maps):
-        # Pick vectorfield
-        VF = ScoreGatedDiracMixture
-        # Construct noise gate and obtain noise function
-        noise_gate = NoiseGate(**self.args.vector_field.noise_gate)
-        noise, _ = registry_noise[match_args_to_noise(self.args.vector_field.noise)](self.args.vector_field.noise) 
-        # Encode examples
-        examples = self.args.vector_field.means
-        examples_encoded = self.encode_examples(examples, maps)
-        # Determine whether channeled map is contained
-        num_channeled_maps = 0
-        for map_ in maps:
-            num_channeled_maps = map_.is_channeled
-        if num_channeled_maps > 1 : 
-            raise ValueError(f"Can only have one channeled map, but received {num_channeled_maps}")
-        has_channeled_maps = True if num_channeled_maps > 0 else False
-
-        vf_kwargs = {}
-        if hasattr(self.args.vector_field, "kwargs"):
-            vf_kwargs = self.args.vector_field.kwargs
-
-        return VF(examples_encoded, noise_gate, noise, channeled=has_channeled_maps, **vf_kwargs)
-
-    def encode_examples(self, examples, maps):
-        # Flatten batch and examples rank
-        B, N, *shp_data = examples.shape
-        examples_merged = examples.reshape(B*N, *shp_data)
-        # Map examples to inner space
-        examples_encoded_merged = examples_merged
-        for map_ in maps:
-            examples_encoded_merged = map_(examples_encoded_merged, t=torch.tensor(1e-10))
-        # Reshape back to original 
-        examples_encoded = examples_encoded_merged.reshape(B, N, *examples_encoded_merged.shape[1:])
-
-        return examples_encoded
 
