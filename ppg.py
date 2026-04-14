@@ -697,6 +697,29 @@ class FlattenMap(LatentMap):
         # Restore flattened dims: z has shape (*leading, flat_D) -> (*leading, *data_shape)
         return z.view(*z.shape[:self.data_dim], *self.shp_data)
     
+
+@registry_maps.register("function")
+class FunctionMap(LatentMap):
+    """Nonlinear latent map defined by a user-supplied forward/inverse pair."""
+
+    def __init__(self, fwd, inv):
+        super().__init__()
+
+        self.fwd_fn = fwd
+        self.inv_fn = inv
+
+    def forward(self, x, *args, **kwargs):
+        return self.fwd_fn(x, *args, **kwargs)
+
+    def inv(self, z, *args, **kwargs):
+        return self.inv_fn(z, *args, **kwargs)
+
+    def __repr__(self):
+        fwd_name = getattr(self.fwd_fn, "__name__", repr(self.fwd_fn))
+        inv_name = getattr(self.inv_fn, "__name__", repr(self.inv_fn))
+        return f"{self._get_name()}(fwd={fwd_name}, inv={inv_name})"
+
+
 #----------------------------------------------------------------------------
 # Builder functions for the pullback operation
 # Return a pullback function, taking input (latent_inv, x_latent, dx_latent, t)
