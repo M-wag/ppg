@@ -367,6 +367,230 @@ class ScoreGatedDiracMixture(torch.nn.Module):
         return "\n".join(lines)
 
 #----------------------------------------------------------------------------
+# Partition schedulers: map a noise level σ to a block structure (N, k).
+
+class PartitionScheduler(torch.nn.Module):
+    """Abstract base. forward(sigma) -> (N, k) for uniform schedulers,
+    or a list of block sizes for non-uniform schedulers."""
+
+    def forward(self, sigma):
+        raise NotImplementedError
+
+
+class UniformRankScheduler(PartitionScheduler):
+    """Equal-sized blocks of rank k(σ).
+
+    Inverts the exact expectation
+
+        E[γ] = Γ((k+1)/2) · Γ(n/2) / (Γ(k/2) · Γ((n+1)/2))
+
+    where γ = ‖P_k x‖ for a unit vector x and a random k-dim projection in
+    n = d dimensions (γ² ~ Beta(k/2, (n-k)/2)). Given a target g = gate(σ),
+    the continuous root k*(g) is found by linear interpolation of a precomputed
+    table, then rounded to the nearest integer.
+
+    N is always 1 (single block of size k acting on the full d dimensions).
+    """
+
+    def __init__(self, noise_gate, d, k_min=0):
+        super().__init__()
+        self.noise_gate = noise_gate
+        self.d = int(d)
+        self.k_min = int(k_min)
+        # Precompute E[γ](k) for k = 1 … d so forward() is O(log d).
+        self._g_table = self._build_table()
+
+    def _build_table(self):
+        """Return a list of E[γ](k) for k = 1 … d."""
+        from math import lgamma, exp
+        n = self.d
+        log_Gn2    = lgamma(n / 2)
+        log_Gn12   = lgamma((n + 1) / 2)
+        table = []
+        for k in range(1, n + 1):
+            val = exp(lgamma((k + 1) / 2) + log_Gn2
+                      - lgamma(k / 2) - log_Gn12)
+            table.append(val)
+        return table   # table[k-1] = E[γ](k)
+
+    def _solve_k(self, g):
+        """Return continuous k such that E[γ](k) = g, via linear interpolation."""
+        if g <= 0.0:
+            return 0.0
+        table = self._g_table
+        if g >= table[-1]:
+            return float(self.d)
+        # Binary search for the interval [k_lo, k_hi] straddling g
+        lo, hi = 0, len(table) - 1
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if table[mid] < g:
+                lo = mid + 1
+            else:
+                hi = mid
+        # lo is the first index where table[lo] >= g
+        if lo == 0:
+            # Interpolate between k=0 (g=0) and k=1 (g=table[0])
+            return g / table[0]
+        g_lo, g_hi = table[lo - 1], table[lo]
+        frac = (g - g_lo) / (g_hi - g_lo)
+        return lo + frac   # k is 1-indexed so lo == k_lo
+
+    def forward(self, sigma):
+        gate     = self.noise_gate(sigma)
+        gate_val = float(gate.item() if torch.is_tensor(gate) else gate)
+        k_real   = self._solve_k(gate_val)
+        k        = max(self.k_min, min(int(round(k_real)), self.d))
+        N        = 1 if k == 0 else self.d // k
+        return N, k
+
+    def extra_repr(self):
+        return _get_obj_attribute_as_lines(self, ["d", "k_min"])
+
+
+#----------------------------------------------------------------------------
+# Orthogonal partition: holds an orthogonal basis (as a LinearLatentMap) and
+# a scheduler that picks the block structure as a function of σ.
+
+class OrthogonalPartition(torch.nn.Module):
+    """Block-diagonal orthogonal partition {P_i} of a flat vector space.
+
+    The basis is supplied as a ``LinearLatentMap`` (``basis_map``) that encodes
+    ambient flat vectors into the partition-diagonal frame. ``AmbientLatentMap``
+    gives the identity-basis fast path; a ``MatrixLatentMap(Q)`` (with orthogonal
+    Q and ``mat_inv = Q.T``) gives the general orthogonal case.
+
+    Inputs are assumed to be flat: shape ``(B, d)``.
+    """
+
+    def __init__(self, basis_map, scheduler):
+        super().__init__()
+        self.basis_map = basis_map
+        self.scheduler = scheduler
+
+    @property
+    def d(self):
+        return self.scheduler.d
+
+    def forward(self, sigma):
+        return self.scheduler(sigma)
+
+    def encode(self, v):
+        return self.basis_map(v)
+
+    def decode(self, z):
+        return self.basis_map.inv(z)
+
+    def extra_repr(self):
+        return f"  (d): {self.d}"
+
+
+#----------------------------------------------------------------------------
+# Score for partition-guided diffusion sampling.
+#
+# Specialization of ScoreGatedDiracMixture where the N(t) mixture modes are the
+# partition blocks {P_i} and the per-mode means are computed dynamically from
+# (mu, x, partition(σ)). Attention is positive-exponent softmax over
+# ||P_i (x - mu)||². The noise_gate is *not* multiplied into the score —
+# its effect enters via the partition scheduler that picks k(σ).
+
+class ScorePartitionGuided(ScoreGatedDiracMixture):
+
+    def __init__(
+            self,
+            mu,                  # (B, *D) — no mode dim (or (B, 1, *D) with means_has_mode_dim=True)
+            partition,           # OrthogonalPartition
+            noise_gate,
+            noise,
+            *,
+            means_has_mode_dim=False,
+            mean_scale=None,
+        ):
+        # Bypass ScoreGatedDiracMixture.__init__ — no mode dim, no static means,
+        # no AttentionMixture.
+        torch.nn.Module.__init__(self)
+
+        if mu is None:
+            mu = torch.zeros(1, 1)
+            self._initialized = False
+        else:
+            self._initialized = True
+            if means_has_mode_dim:
+                assert mu.shape[1] == 1, (
+                    f"ScorePartitionGuided expects a single mode; got mode dim {mu.shape[1]}"
+                )
+                mu = mu.squeeze(1)
+
+        if mean_scale is None or mean_scale == "ve":
+            self.mean_scale = lambda sigma: 1.0
+        elif mean_scale == "vp":
+            self.mean_scale = lambda sigma: (1 - sigma**2).sqrt()
+        elif callable(mean_scale):
+            self.mean_scale = mean_scale
+        else:
+            raise ValueError(f"mean_scale must be None, 've', 'vp', or callable, got {mean_scale!r}")
+        self._mean_scale_arg = mean_scale
+
+        self.register_buffer("mu", mu)
+        self.noise = noise
+        self.noise_gate = noise_gate
+        self.partition = partition
+        self.channeled = False
+        self.attention = None
+
+    @property
+    def means(self):
+        # Compatibility shim: parent's API exposes (B, N, *D) means. Here the
+        # "modes" are dynamic (partition blocks), so this surfaces mu with a
+        # singleton mode dim.
+        return self.mu.unsqueeze(1)
+
+    def _score(self, x, t):
+        sigma = self.noise(t)
+        scaled_mu = self.mean_scale(sigma) * self.mu
+        delta = scaled_mu - x                                   # (B, *D)
+
+        N, k = self.partition(sigma)
+        if k == 0:
+            return torch.zeros_like(x)
+
+        B = delta.shape[0]
+        delta_flat = delta.reshape(B, -1)                       # (B, flat_D)
+
+        z = self.partition.encode(delta_flat)                   # (B, d)
+        active = N * k
+
+        z_active = z[..., :active]                              # (B, N*k)
+        z_blocks = z_active.view(B, N, k)                       # (B, N, k)
+
+        ell = z_blocks.pow(2).sum(dim=-1)                       # (B, N) = ||P_i Δ||²
+        ell = ell / (2 * (sigma**2 + self.noise_gate.nu**2))
+        w = torch.nn.functional.softmax(ell, dim=-1)            # positive exponent
+
+        z_out_active = (w.unsqueeze(-1) * z_blocks).reshape(B, active)
+        z_out = torch.zeros_like(z)
+        z_out[..., :active] = z_out_active
+
+        out_flat = self.partition.decode(z_out)                 # (B, flat_D)
+        out = out_flat.reshape(delta.shape)
+        return out / sigma**2
+
+    def update(self, mu, means_has_mode_dim=True):
+        return ScorePartitionGuided(
+            mu, self.partition, self.noise_gate, self.noise,
+            means_has_mode_dim=means_has_mode_dim,
+            mean_scale=self._mean_scale_arg,
+        )
+
+    def extra_repr(self):
+        lines = [
+            f"  (mean_scale): {self._mean_scale_arg}",
+            f"  (shp_mu): {list(self.mu.shape)}",
+        ]
+        return "\n".join(lines)
+
+
+#----------------------------------------------------------------------------
 # Pushforward-Pullback Vector Field
 
 class PushPullVF(torch.nn.Module):
@@ -488,6 +712,12 @@ class Registry:
 registry_maps = Registry()
 registry_pullback = Registry()
 registry_noise = Registry()
+registry_partition = Registry()
+
+
+@registry_partition.register("uniform")
+def _build_uniform_partition_scheduler(noise_gate, d, k_min=1):
+    return UniformRankScheduler(noise_gate, d, k_min=k_min)
 
 #----------------------------------------------------------------------------
 # Classes for the latents and latent inverses. 
@@ -766,6 +996,73 @@ def create_sgdm(type_gate, nu, means=None, noise_onset=float('inf'),
         mean_scale=mean_scale,
         attention_kwargs=attention_kwargs,
     )
+
+
+#----------------------------------------------------------------------------
+# Builder for ScorePartitionGuided
+
+def _build_partition_basis_map(basis, d, basis_kwargs=None, device=None):
+    """Dispatch to ``registry_map_makers`` and pick the final LinearLatentMap.
+
+    The partition basis must be *square* (encodes flat (B, d) → (B, d)), so we
+    call the existing makers with ``dim_in = dim_out = d`` (and for "frequency"
+    we use "lowpass" with the full per-channel dim, which yields the square
+    unitary DCT).
+
+    The makers return ``[FlattenMap, MatrixLatentMap]``; ``OrthogonalPartition``
+    already operates on flat tensors, so we drop ``FlattenMap`` and keep the
+    final linear map.
+    """
+    kwargs = dict(basis_kwargs or {})
+    if basis == "ambient":
+        maps = registry_map_makers["ambient"](device=device)
+    elif basis == "orthonormal":
+        maps = registry_map_makers["orthonormal"](
+            dim_in=d, dim_out=d, device=device, **kwargs)
+    elif basis == "frequency":
+        shape = kwargs.pop("shape", None)
+        if shape is None:
+            raise ValueError("basis='frequency' requires basis_kwargs={'shape': (C, H, W)}")
+        C, H, W = shape
+        if C * H * W != d:
+            raise ValueError(f"shape {shape} has prod={C*H*W}, expected d={d}")
+        maps = registry_map_makers["lowpass"](
+            shape=shape, dim_out=H * W, device=device, **kwargs)
+    else:
+        raise ValueError(f"unknown partition basis {basis!r}")
+
+    basis_map = maps[-1]
+    if not isinstance(basis_map, LinearLatentMap):
+        raise TypeError(
+            f"basis={basis!r} produced a non-linear final map ({type(basis_map).__name__}); "
+            "OrthogonalPartition requires a LinearLatentMap.")
+    return basis_map
+
+
+def create_spg(type_gate, nu, d, mu=None, noise_onset=float('inf'),
+               noise="edm", mean_scale=None, gate_n=3, k_min=0,
+               basis="ambient", basis_kwargs=None,
+               basis_map=None, scheduler=None, device=None):
+    """Build a ScorePartitionGuided with a uniform-rank partition.
+
+    ``d``: flat dimension of the ambient space the partition acts on.
+    ``basis``: name dispatched through ``registry_map_makers``
+        — ``"ambient"``, ``"orthonormal"``, or ``"frequency"``
+        (a square per-channel 2D DCT, requires ``basis_kwargs={"shape": (C,H,W)}``).
+    ``basis_kwargs``: extra kwargs forwarded to the map maker (e.g. ``seed=0``,
+        ``shape=(C, H, W)``).
+    ``basis_map``: pre-built LinearLatentMap; overrides ``basis``/``basis_kwargs``.
+    ``scheduler``: a PartitionScheduler; defaults to ``UniformRankScheduler``.
+    """
+    noise_gate = NoiseGate(type_gate=type_gate, nu=nu, noise_onset=noise_onset, n=gate_n)
+    noise_fn, _ = registry_noise["edm"](noise)
+
+    if basis_map is None:
+        basis_map = _build_partition_basis_map(basis, d, basis_kwargs, device=device)
+    if scheduler is None:
+        scheduler = UniformRankScheduler(noise_gate, d=d, k_min=k_min)
+    partition = OrthogonalPartition(basis_map, scheduler)
+    return ScorePartitionGuided(mu, partition, noise_gate, noise_fn, mean_scale=mean_scale)
 
 def make_projection_matrix(dim_in, dim_out, n_features=1, orthonormal=True, seed=0, device=None):
     """Create a projection matrix and its inverse.
