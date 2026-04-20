@@ -1215,3 +1215,16 @@ def create_ppg_nonlinear(vf_inner, fwd, inv, pullback="jvp",
     return ppg
 
 
+def create_ppg_composed(vf_inner, maps, pullbacks, scale=1.0, device=None):
+    """Build a PushPullVF from explicit lists of maps and pullbacks.
+
+    Maps are applied in order: maps[0] is applied to x first, maps[-1] last
+    (closest to vf_inner).  Use this to compose multiple map configs into a
+    single push-pull vector field.
+    """
+    ppg = PushPullVF(vf_inner, maps, pullbacks, scale)
+    if device is not None:
+        ppg = ppg.to(device)
+    return ppg
+
+
