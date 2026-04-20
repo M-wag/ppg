@@ -869,12 +869,12 @@ class CoordinateSelectMap(LinearLatentMap):
 class HFLatentMap(LatentMap):
     def __init__(self, autoencoder, name):
         super().__init__()
-        from diffusers import AutoencoderKL, AsymmetricAutoencoderKL, AutoencoderTiny
-        raise NotImplementedError(f"Function has not been tested and should not be used")
+        # from diffusers import AutoencoderKL, AsymmetricAutoencoderKL, AutoencoderTiny
+        from diffusers import AutoencoderKL
         Autoencoder = {
             "kl": AutoencoderKL,
-            "asymmetric": AsymmetricAutoencoderKL,
-            "tiny": AutoencoderTiny,
+            # "asymmetric": AsymmetricAutoencoderKL,
+            # "tiny": AutoencoderTiny,
         }[autoencoder]
 
         try:
@@ -883,7 +883,13 @@ class HFLatentMap(LatentMap):
             try:
                 self.vae = Autoencoder.from_pretrained(name, use_safetensors=True)
             except Exception:
-                self.vae = Autoencoder.from_pretrained(name)
+                try:
+                    self.vae = Autoencoder.from_pretrained(name)
+                except Exception:
+                    from diffusers import StableDiffusionPipeline
+                    pipe = StableDiffusionPipeline.from_pretrained(name)
+                    self.vae = pipe.vae
+                    del pipe
         
         self.vae = self.vae.eval().requires_grad_(False)
     
