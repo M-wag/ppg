@@ -179,7 +179,9 @@ class PullbackJVP(torch.nn.Module):
 
     @torch.no_grad()
     def forward(self, latent_inv, z, dz, noise):
-        _, dx = torch.autograd.functional.jvp(partial(latent_inv, noise=noise), z, dz, strict=False)
+        from torch.nn.attention import sdpa_kernel, SDPBackend
+        with sdpa_kernel(SDPBackend.MATH):
+            _, dx = torch.autograd.functional.jvp(partial(latent_inv, noise=noise), z, dz, strict=False)
         return dx
 
 #----------------------------------------------------------------------------
