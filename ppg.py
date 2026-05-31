@@ -113,7 +113,12 @@ class NoiseGate(torch.nn.Module):
         elif type_gate == "heaviside":
             self._gate = self._heaviside_gate
         elif type_gate == "hill":
-            self._gate = self._hill_gate
+            # The Hill gate noise^n / (noise^n + nu^n) converges to the
+            # Heaviside step as n -> inf, so n = inf selects the Heaviside gate.
+            if self.n == float("inf"):
+                self._gate = self._heaviside_gate
+            else:
+                self._gate = self._hill_gate
         else:
             raise ValueError(f"Unknown gating type: {type_gate!r}")
 

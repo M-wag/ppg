@@ -97,6 +97,13 @@ class TestHillGate:
         # Above nu, higher n gives larger output
         assert gate_high(7.0) > gate_low(7.0)
 
+    def test_n_inf_matches_heaviside(self):
+        # n -> inf makes the hill gate converge to the heaviside step
+        hill = NoiseGate(type_gate="hill", nu=5.0, n=float("inf"))
+        heaviside = NoiseGate(type_gate="heaviside", nu=5.0)
+        for t in [0.0, 1.0, 4.9, 5.0, 10.0, 100.0]:
+            assert torch.equal(hill(t), heaviside(t))
+
 
 # ---------------------------------------------------------------------------
 # noise_onset: hard cutoff — output is 0 when noise > noise_onset
