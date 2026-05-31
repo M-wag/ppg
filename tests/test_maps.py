@@ -1,6 +1,6 @@
 import pytest
 import torch
-from ppg import AmbientLatentMap, FlattenMap, MatrixLatentMap, CoordinateSelectMap
+from ppg import AmbientLatentMap, FlattenMap, MatrixLatentMap, CoordinateSelectMap, InterpolationMap
 
 
 class TestAmbientLatentMap:
@@ -247,3 +247,53 @@ class TestCoordinateSelectMap:
         x = torch.randn(2, D)
         assert torch.equal(m(x), x)
         assert torch.equal(m.inv(m(x)), x)
+
+
+class TestInterpolationMap:
+
+    def test_forward_shape_upscale(self):
+        m = InterpolationMap(shape_out=(8, 8))
+        x = torch.randn(2, 3, 4, 4)
+        assert m(x).shape == (2, 3, 8, 8)
+
+    def test_forward_shape_downscale(self):
+        m = InterpolationMap(shape_out=(4, 4))
+        x = torch.randn(2, 3, 8, 8)
+        assert m(x).shape == (2, 3, 4, 4)
+
+    def test_inv_restores_input_shape(self):
+        m = InterpolationMap(shape_out=(8, 8))
+        x = torch.randn(2, 3, 4, 4)
+        assert m.inv(m(x)).shape == x.shape
+
+    def test_round_trip_approximate(self):
+        m = InterpolationMap(shape_out=(8, 8))
+        x = torch.randn(2, 3, 4, 4)
+        assert m.inv(m(x)).shape == x.shape
+
+    def test_shape_in_not_overwritten_by_forward(self):
+        # shape_in provided at construction must not be overwritten by forward
+        m = InterpolationMap(shape_out=(8, 8), shape_in=(16, 16))
+        x = torch.randn(2, 3, 4, 4)
+        m(x)  # would overwrite with (4,4) under the old bug
+        assert m.inv(torch.randn(2, 3, 8, 8)).shape == (2, 3, 16, 16)
+
+    def test_inv_before_forward_raises(self):
+        m = InterpolationMap(shape_out=(8, 8))
+        with pytest.raises(RuntimeError):
+            m.inv(torch.randn(2, 3, 8, 8))
+
+    def test_shape_in_provided_skips_forward(self):
+        m = InterpolationMap(shape_out=(8, 8), shape_in=(4, 4))
+        z = torch.randn(2, 3, 8, 8)
+        assert m.inv(z).shape == (2, 3, 4, 4)
+
+    def test_is_linear_flag(self):
+        m = InterpolationMap(shape_out=(8, 8))
+        assert m.is_linear is True
+
+    def test_extra_repr(self):
+        m = InterpolationMap(shape_out=(8, 8), shape_in=(4, 4))
+        r = m.extra_repr()
+        assert "shape_out" in r
+        assert "bilinear" in r

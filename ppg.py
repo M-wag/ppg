@@ -982,6 +982,56 @@ class FunctionMap(LatentMap):
         return f"{self._get_name()}(fwd={fwd_name}, inv={inv_name})"
 
 
+@registry_maps.register("interpolation")
+class InterpolationMap(LinearLatentMap):
+    """Spatially resamples (B, C, h, w) -> (B, C, H, W) via F.interpolate."""
+
+    def __init__(self, shape_out, shape_in=None, mode='bilinear',
+                 align_corners=False, antialias=False):
+        if not (isinstance(shape_out, (tuple, list)) and len(shape_out) == 2):
+            raise ValueError(f"shape_out must be a 2-tuple (H, W), got {shape_out!r}")
+        super().__init__(dim_in=None)
+        self.shape_out = tuple(shape_out)
+        self._shape_in = tuple(shape_in) if shape_in is not None else None
+        self.mode = mode
+        self.align_corners = align_corners
+        self.antialias = antialias
+
+    @property
+    def _align_corners(self):
+        return None if self.mode in ('nearest', 'area') else self.align_corners
+
+    @property
+    def projection_ratio(self):
+        if self._shape_in is None:
+            return None
+        H, W = self.shape_out
+        h, w = self._shape_in
+        return (H * W) / (h * w)
+
+    def forward(self, x, *args, **kwargs):
+        import torch.nn.functional as F
+        if self._shape_in is None:
+            self._shape_in = x.shape[-2:]
+        return F.interpolate(x, size=self.shape_out, mode=self.mode,
+                             align_corners=self._align_corners,
+                             antialias=self.antialias)
+
+    def _inv(self, z, *args, **kwargs):
+        import torch.nn.functional as F
+        if self._shape_in is None:
+            raise RuntimeError(
+                "inv called before forward — source shape (h, w) is unknown; "
+                "pass shape_in at construction or call forward first"
+            )
+        return F.interpolate(z, size=self._shape_in, mode=self.mode,
+                             align_corners=self._align_corners,
+                             antialias=self.antialias)
+
+    def extra_repr(self):
+        return f"shape_in={self._shape_in}, shape_out={self.shape_out}, mode={self.mode!r}"
+
+
 #----------------------------------------------------------------------------
 # Builder functions for the pullback operation
 # Return a pullback function, taking input (latent_inv, x_latent, dx_latent, t)
@@ -1192,6 +1242,13 @@ def _make_lowpass(shape, dim_out, device=None):
     D_trunc = D_2d[keep]  # (dim_out, H*W)
     mat = torch.kron(torch.eye(C), D_trunc)  # (C*dim_out, C*H*W)
     return [FlattenMap(data_dim=1), MatrixLatentMap(mat, mat_inv=mat.T, device=device)]
+
+
+@registry_map_makers.register("interpolation")
+def _make_interpolation(shape_out, shape_in=None, mode='bilinear',
+                        align_corners=False, antialias=False, device=None):
+    return [InterpolationMap(shape_out, shape_in=shape_in, mode=mode,
+                             align_corners=align_corners, antialias=antialias)]
 
 
 def create_linear_maps(mat=None, mat_inv=None, projection=None,
