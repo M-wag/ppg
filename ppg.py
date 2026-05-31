@@ -1,7 +1,6 @@
 import torch
 from typing import Optional, Tuple, Any
 from einops import rearrange
-from functools import partial
 
 #----------------------------------------------------------------------------
 # Some values in config will be turned to strings. The following map defines
@@ -179,9 +178,11 @@ class PullbackJVP(torch.nn.Module):
 
     @torch.no_grad()
     def forward(self, latent_inv, z, dz, noise):
-        from torch.nn.attention import sdpa_kernel, SDPBackend
+        # efficient/flash attention backends don't support forward-mode AD;
+        # force the math (unfused) backend for the duration of the JVP call.
+        from torch.nn.attention import SDPBackend, sdpa_kernel
         with sdpa_kernel(SDPBackend.MATH):
-            _, dx = torch.autograd.functional.jvp(partial(latent_inv, noise=noise), z, dz, strict=False)
+            _, dx = torch.func.jvp(lambda z: latent_inv(z, noise), (z,), (dz,))
         return dx
 
 #----------------------------------------------------------------------------
@@ -615,6 +616,7 @@ class PushPullVF(torch.nn.Module):
             return torch.zeros_like(x)
 
     def encode_and_pull(self, x, t):
+        
         zs = self.encode(x, t)
         z_inner = zs[-1]
         v_z = self.vf_inner(z_inner, t)
