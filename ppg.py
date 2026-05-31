@@ -869,36 +869,58 @@ class CoordinateSelectMap(LinearLatentMap):
 
 @registry_maps.register("hf")
 class HFLatentMap(LatentMap):
-    def __init__(self, autoencoder, name):
+    def __init__(self, autoencoder, name, half_precision=False, compile=False,
+                 compile_mode="reduce-overhead", stochastic_encode=True):
+        # compile_mode: "default" (safe), "reduce-overhead" (faster for repeated same-shape calls),
+        #               "max-autotune" (most speed, longest first-call compilation)
+        # stochastic_encode: if True, sample from q(z|x); if False, use the posterior mean (deterministic)
         super().__init__()
-        # from diffusers import AutoencoderKL, AsymmetricAutoencoderKL, AutoencoderTiny
-        from diffusers import AutoencoderKL
+        from diffusers import AutoencoderKL, AsymmetricAutoencoderKL, ConsistencyDecoderVAE, AutoencoderTiny
         Autoencoder = {
-            "kl": AutoencoderKL,
-            # "asymmetric": AsymmetricAutoencoderKL,
-            # "tiny": AutoencoderTiny,
+            "kl":          AutoencoderKL,
+            "asymmetric":  AsymmetricAutoencoderKL,
+            "consistency": ConsistencyDecoderVAE,
+            "tiny":        AutoencoderTiny,
         }[autoencoder]
 
+        _load_kwargs = {"low_cpu_mem_usage": False} if autoencoder == "tiny" else {}
+        if half_precision:
+            _load_kwargs["torch_dtype"] = torch.float16
         try:
-            self.vae = Autoencoder.from_pretrained(name, subfolder="vae", use_safetensors=True)
+            self.vae = Autoencoder.from_pretrained(name, subfolder="vae", use_safetensors=True, **_load_kwargs)
         except Exception:
             try:
-                self.vae = Autoencoder.from_pretrained(name, use_safetensors=True)
+                self.vae = Autoencoder.from_pretrained(name, use_safetensors=True, **_load_kwargs)
             except Exception:
                 try:
-                    self.vae = Autoencoder.from_pretrained(name)
+                    self.vae = Autoencoder.from_pretrained(name, **_load_kwargs)
                 except Exception:
                     from diffusers import StableDiffusionPipeline
-                    pipe = StableDiffusionPipeline.from_pretrained(name)
+                    pipe = StableDiffusionPipeline.from_pretrained(name, **_load_kwargs)
                     self.vae = pipe.vae
                     del pipe
-        
+
         self.vae = self.vae.eval().requires_grad_(False)
-    
+        self.half_precision = half_precision
+
+        if compile:
+            self.vae = torch.compile(self.vae, mode=compile_mode)
+
+        if autoencoder == "tiny":
+            self._encode = lambda x: self.vae.encode(x).latents
+        elif stochastic_encode:
+            self._encode = lambda x: self.vae.encode(x).latent_dist.sample()
+        else:
+            self._encode = lambda x: self.vae.encode(x).latent_dist.mean
+
     def forward(self, x, *args, **kwargs):
-        return self.vae.encode(x).latent_dist.sample()
-    
+        if self.half_precision:
+            return self._encode(x.half()).float()
+        return self._encode(x)
+
     def inv(self, z, *args, **kwargs):
+        if self.half_precision:
+            return self.vae.decode(z.half()).sample.float()
         return self.vae.decode(z).sample
     
     def __repr__(self):
