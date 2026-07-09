@@ -3,100 +3,6 @@ from typing import Optional, Tuple, Any
 from einops import rearrange
 
 #----------------------------------------------------------------------------
-# Some values in config will be turned to strings. The following map defines
-# the deserialization for objects commonly found in configurations.
-
-DESERIALIZATION_MAP = {
-        "torch.float16" : torch.float16,
-        "torch.float32" : torch.float32,
-        "torch.float64" : torch.float64,
-        "tensor([], size=(1, 0, 0, 0))" : torch.zeros(1, 0, 0, 0),
-    }
-
-#----------------------------------------------------------------------------
-# Helper function to assign buffers for arguments that 'may' be torch.Tensor
-
-def _maybe_register_buffer(module, name, value):
-    if value is not None:
-        module.register_buffer(name, torch.tensor(value))
-    else:
-        setattr(module, name, None)
-
-#----------------------------------------------------------------------------
-# Helper function to assign get pretty-printed attributes.
-
-def _get_obj_attribute_as_lines(obj, names):
-    lines = []
-    for name in names:
-        lines.append(f"  ({name}): {getattr(obj, name)}")
-    return "\n".join(lines)
-
-
-#----------------------------------------------------------------------------
-# Convenience class that behaves like a dict but allows access with the attribute syntax.
-
-class EasyDictNested(dict):
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        # Convert nested dict in initial dict 
-        for key, value in list(self.items()):
-            if isinstance(value, dict) and not isinstance(value, EasyDictNested):
-                super().__setitem__(key, EasyDictNested(value))
-            
-    def __getattr__(self, name: str) -> Any:
-        try:
-            return self[name]
-        except KeyError:
-            raise AttributeError(name)
-
-    def __setattr__(self, name: str, value: Any) -> None:
-        self[name] = value
-
-    def __delattr__(self, name: str) -> None:
-        del self[name]
-
-    def __setitem__(self, key: str, value: Any) -> None:
-        # Convert passed dict to EasyDict
-        if isinstance(value, dict) and not isinstance(value, EasyDictNested):
-            value = EasyDictNested(value)
-        super().__setitem__(key, value)
-
-    def set_nested(self, keys: tuple, value : Any) -> None:
-        current = self
-        for i, key in enumerate(keys[:-1]):
-            if not isinstance(current[key], dict):
-                raise TypeError(f"Key '{key}' at depth {i} is not a dictionary")
-            if key not in current:
-                raise KeyError(f"Key '{key}' not found at depth {i}")
-            current = current[key]
-        current[keys[-1]] = value
-
-# ------------------------------------------------------------------------------------------
-# Recursively traverses a nested dictionary and replaces placeholders with actual values.
-
-def replace_placeholders(data, fill_ins, placeholder_prefix='__fill_in_later_'):
-    # Process dictionary - recursively handle each value
-    if isinstance(data, dict):
-        return {key: replace_placeholders(value, fill_ins, placeholder_prefix) 
-                for key, value in data.items()}
-    # Process list - recursively handle each element
-    elif isinstance(data, list):
-        return [replace_placeholders(item, fill_ins, placeholder_prefix) 
-                for item in data]
-    # Found a placeholder - try to replace it
-    elif isinstance(data, str) and data.startswith(placeholder_prefix):
-        placeholder_key = data[len(placeholder_prefix):]  # Extract the key part
-        if placeholder_key in fill_ins:
-            return fill_ins[placeholder_key]
-        # If no replacement found, leave the placeholder as-is
-        else:
-            return data
-    # Not a placeholder - return as-is
-    else:
-        return data
-
-#----------------------------------------------------------------------------
 # Sigmoidal time gating functions.
 
 class NoiseGate(torch.nn.Module):
@@ -441,7 +347,8 @@ class PushPullVF(torch.nn.Module):
             return True
 
     def update(self, state, examples_has_mode_dim=False):
-        examples = state.examples
+        examples = state["examples"] if isinstance(state, dict) else state.examples
+
         if not examples_has_mode_dim:
             examples = examples.unsqueeze(1)               # (B, *D) -> (B, 1, *D)
         B, N, *shp_data = examples.shape                   # (B, N, *D)
